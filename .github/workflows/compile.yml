@@ -1,1 +1,79 @@
+name: Cloud Code Compiler
 
+on:
+  workflow_dispatch:
+    inputs:
+      code_b64:
+        description: 'Base64 encoded C++/INO code'
+        required: true
+        type: string
+      board:
+        description: 'Board FQBN'
+        required: true
+        default: 'esp32:esp32:esp32'
+        type: string
+      libraries:
+        description: 'Comma-separated Arduino libraries (optional)'
+        required: false
+        default: ''
+        type: string
+      filename:
+        description: 'Output file name'
+        required: false
+        default: 'firmware'
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Prepare Sketch
+        env:
+          CODE_B64: ${{ inputs.code_b64 }}
+        run: |
+          mkdir -p sketch output
+          echo "$CODE_B64" | base64 -d > sketch/sketch.ino
+
+      - name: Install Selected Board Core
+        env:
+          BOARD: ${{ inputs.board }}
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls \
+            https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json \
+            https://arduino.esp8266.com/stable/package_esp8266_index.json
+          arduino-cli core update-index
+          CORE=$(echo "$BOARD" | cut -d':' -f1,2)
+          arduino-cli core install "$CORE"
+
+      - name: Install Optional Libraries
+        env:
+          LIBS: ${{ inputs.libraries }}
+        run: |
+          if [ -n "$LIBS" ]; then
+            IFS=',' read -ra ADDR <<< "$LIBS"
+            for lib in "${ADDR[@]}"; do
+              trimmed=$(echo "$lib" | xargs)
+              if [ -n "$trimmed" ]; then
+                arduino-cli lib install "$trimmed"
+              fi
+            done
+          fi
+
+      - name: Compile to Binary
+        env:
+          BOARD: ${{ inputs.board }}
+        run: |
+          arduino-cli compile --fqbn "$BOARD" --output-dir ./output ./sketch
+
+      - name: Upload Compiled .bin / .hex Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.filename }}-binary
+          path: |
+            output/*.bin
+            output/*.hex
+            
