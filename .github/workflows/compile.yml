@@ -35,19 +35,27 @@ jobs:
           CODE_B64: ${{ inputs.code_b64 }}
         run: |
           mkdir -p sketch output
-          echo "$CODE_B64" | base64 -d > sketch/sketch.ino
+          printf '%s' "$CODE_B64" | base64 -d > sketch/sketch.ino
 
       - name: Install Selected Board Core
         env:
           BOARD: ${{ inputs.board }}
         run: |
-          arduino-cli config init --overwrite
-          arduino-cli config add board_manager.additional_urls \
-            https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json \
-            https://arduino.esp8266.com/stable/package_esp8266_index.json
-          arduino-cli core update-index
           CORE=$(echo "$BOARD" | cut -d':' -f1,2)
-          arduino-cli core install "$CORE"
+          EXTRA_URL=""
+          if [ "$CORE" = "esp32:esp32" ]; then
+            EXTRA_URL="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+          elif [ "$CORE" = "esp8266:esp8266" ]; then
+            EXTRA_URL="https://arduino.esp8266.com/stable/package_esp8266_index.json"
+          fi
+
+          if [ -n "$EXTRA_URL" ]; then
+            arduino-cli core update-index --additional-urls "$EXTRA_URL"
+            arduino-cli core install "$CORE" --additional-urls "$EXTRA_URL"
+          else
+            arduino-cli core update-index
+            arduino-cli core install "$CORE"
+          fi
 
       - name: Install Optional Libraries
         env:
