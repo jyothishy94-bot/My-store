@@ -1,172 +1,318 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>CodeVault — Cloud Code & Document Vault</title>
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Google Fonts: Inter & JetBrains Mono -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@latest"></script>
-
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', 'system-ui', 'sans-serif'],
-                        mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-                    }
-                }
-            }
-        }
-    </script>
-
-    <style>
-        /* Hide scrollbars for horizontal filter pills while keeping scrollability */
-        .no-scrollbar::-webkit-scrollbar {
-            display: none;
-        }
-        .no-scrollbar {
-            -ms-overflow-style: none;
-            scrollbar-width: none;
-        }
-        /* Smooth tap highlight removal on mobile */
-        * {
-            -webkit-tap-highlight-color: transparent;
-        }
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CodeVault — Personal Cloud & Compiler</title>
+  <style>
+    :root {
+      --bg: #f8fafc; --surface: #ffffff; --border: #e2e8f0;
+      --text: #0f172a; --muted: #64748b; --primary: #2563eb;
+      --danger: #dc2626; --success: #16a34a;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; }
+    .hidden { display: none !important; }
+    .auth-wrap { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
+    .auth-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px; width: 100%; max-width: 360px; }
+    .auth-card h1 { font-size: 1.35rem; margin-bottom: 6px; }
+    .auth-card p { color: var(--muted); font-size: 0.9rem; margin-bottom: 16px; }
+    header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 10; }
+    .brand { font-weight: 700; font-size: 1.1rem; color: var(--primary); }
+    .nav { display: flex; gap: 6px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .nav button { flex: 1; padding: 9px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; font-weight: 600; cursor: pointer; }
+    .nav button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    main { max-width: 900px; margin: 0 auto; padding: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+    input, select, textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.95rem; margin-bottom: 10px; background: #fff; color: var(--text); }
+    textarea { min-height: 280px; font-family: ui-monospace, monospace; font-size: 0.88rem; line-height: 1.45; resize: vertical; }
+    .btn { padding: 10px 14px; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.9rem; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-outline { background: #fff; color: var(--text); border: 1px solid var(--border); }
+    .btn-danger { background: #fee2e2; color: var(--danger); }
+    .btn-success { background: var(--success); color: #fff; }
+    .btn-full { width: 100%; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .doc-title { font-weight: 700; font-size: 1rem; margin-bottom: 4px; }
+    .doc-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
+    pre { background: #f1f5f9; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 0.85rem; white-space: pre-wrap; word-break: break-word; }
+    .compiler-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px; margin-top: 12px; }
+    .compiler-box h3 { font-size: 0.95rem; margin-bottom: 8px; color: #1e40af; }
+    #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; }
+    #toast.show { opacity: 1; }
+  </style>
 </head>
-<body class="bg-slate-50 text-slate-800 font-sans antialiased min-h-screen flex flex-col selection:bg-blue-100 selection:text-blue-900">
+<body>
 
-    <!-- Top Header -->
-    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
-        <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-            <!-- Brand -->
-            <button id="brandBtn" class="flex items-center gap-2.5 text-left focus:outline-none group">
-                <div class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm group-hover:bg-blue-700 transition-colors">
-                    <i data-lucide="code-2" class="w-5 h-5"></i>
-                </div>
-                <div>
-                    <h1 class="text-base sm:text-lg font-bold text-slate-900 leading-tight tracking-tight">CodeVault</h1>
-                    <div class="flex items-center gap-1.5">
-                        <span id="syncDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-                        <span id="syncText" class="text-[11px] font-medium text-slate-500">Connecting...</span>
-                    </div>
-                </div>
-            </button>
+  <!-- PASSCODE GATE -->
+  <section id="authView" class="auth-wrap">
+    <div class="auth-card">
+      <h1>CodeVault</h1>
+      <p>Enter your secret passcode to unlock your cloud vault &amp; .bin compiler.</p>
+      <input id="passInput" type="password" placeholder="Secret Passcode" />
+      <button id="unlockBtn" class="btn btn-primary btn-full">Unlock Vault</button>
+      <p id="authError" style="color:var(--danger); margin-top:10px; font-size:0.85rem;"></p>
+    </div>
+  </section>
 
-            <!-- Desktop Navigation Tabs -->
-            <nav class="hidden md:flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70">
-                <button data-nav="vault" class="nav-tab-desktop px-4 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2">
-                    <i data-lucide="folder-open" class="w-4 h-4"></i>
-                    <span>Vault</span>
-                </button>
-                <button data-nav="editor" class="nav-tab-desktop px-4 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2">
-                    <i data-lucide="plus-circle" class="w-4 h-4"></i>
-                    <span id="desktopEditorLabel">New Doc</span>
-                </button>
-                <button data-nav="viewer" class="nav-tab-desktop px-4 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2">
-                    <i data-lucide="eye" class="w-4 h-4"></i>
-                    <span>Quick View</span>
-                </button>
-            </nav>
-
-            <!-- Quick New Doc Button (Mobile/Desktop) -->
-            <button id="headerNewBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-sm font-semibold shadow-sm transition-all">
-                <i data-lucide="plus" class="w-4 h-4"></i>
-                <span class="hidden sm:inline">New Doc</span>
-                <span class="sm:hidden">New</span>
-            </button>
-        </div>
+  <!-- MAIN APP -->
+  <section id="appView" class="hidden">
+    <header>
+      <span class="brand">CodeVault</span>
+      <div class="row">
+        <button id="refreshBtn" class="btn btn-outline" style="padding:6px 10px;">Sync</button>
+        <button id="lockBtn" class="btn btn-outline" style="padding:6px 10px;">Lock</button>
+      </div>
     </header>
 
-    <!-- Main Content Container -->
-    <main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-5 pb-28 md:pb-10">
+    <nav class="nav">
+      <button id="tabVault" class="active">Vault</button>
+      <button id="tabEditor">New / Edit</button>
+      <button id="tabQuick">Quick View</button>
+    </nav>
 
-        <!-- ========================================== -->
-        <!-- VIEW 1: VAULT (BROWSE & SEARCH)            -->
-        <!-- ========================================== -->
-        <section id="view-vault" class="space-y-5">
-            <!-- Search & Stats Header -->
-            <div class="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs space-y-3.5">
-                <div class="relative">
-                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-                    <input
-                        type="text"
-                        id="searchInput"
-                        placeholder="Search by title, #tag, or code content..."
-                        class="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
-                    >
-                    <button id="clearSearchBtn" class="hidden absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1">
-                        <i data-lucide="x" class="w-4 h-4"></i>
-                    </button>
-                </div>
+    <main>
+      <div id="pageVault">
+        <input id="searchInput" type="search" placeholder="Search saved code or notes..." />
+        <div id="docList"><div class="card" style="color:var(--muted);">Loading from GitHub...</div></div>
+      </div>
 
-                <!-- Category Filter Pills -->
-                <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" id="categoryFilters">
-                    <button data-cat="All" class="cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border">All</button>
-                    <button data-cat="Python" class="cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border">Python</button>
-                    <button data-cat="HTML" class="cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border">HTML</button>
-                    <button data-cat="CSS" class="cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border">CSS</button>
-                    <button data-cat="JavaScript" class="cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border">JavaScript</button>
-                    <button data-cat="Text/Notes" class="cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border">Notes</button>
-                    <button data-cat="Other" class="cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border">Other</button>
-                </div>
-            </div>
+      <div id="pageEditor" class="hidden">
+        <div class="card">
+          <input id="docTitle" type="text" placeholder="File title (e.g., ESP32_Robot.ino)" />
+          <select id="docLang">
+            <option value="cpp">C++ / Arduino (.ino / .cpp)</option>
+            <option value="python">Python (.py)</option>
+            <option value="html">HTML / CSS / JS</option>
+            <option value="text">Plain Note (.txt)</option>
+          </select>
+          <textarea id="docCode" placeholder="Paste or write your code here..."></textarea>
+          <div class="row">
+            <button id="saveBtn" class="btn btn-primary">Save to GitHub</button>
+            <button id="clearBtn" class="btn btn-outline">New Blank</button>
+          </div>
 
-            <!-- Results Count -->
-            <div class="flex items-center justify-between px-1">
-                <h2 class="text-sm font-semibold text-slate-600" id="vaultCountLabel">Loading your vault...</h2>
-                <span class="text-xs text-slate-400">Sorted by latest</span>
-            </div>
+          <div class="compiler-box">
+            <h3>Cloud C++ / Arduino Compiler (.bin)</h3>
+            <select id="boardSelect">
+              <option value="esp32:esp32:esp32">ESP32 Dev Module (.bin)</option>
+              <option value="esp32:esp32:esp32s3">ESP32-S3 (.bin)</option>
+              <option value="esp8266:esp8266:nodemcuv2">ESP8266 NodeMCU (.bin)</option>
+              <option value="arduino:avr:uno">Arduino Uno (.hex)</option>
+            </select>
+            <input id="libInput" type="text" placeholder="Optional libraries (e.g., ArduinoJson, ESP32Servo)" />
+            <button id="compileBtn" class="btn btn-success btn-full">Compile on GitHub → Get .bin</button>
+            <div id="compileStatus" style="margin-top:8px; font-size:0.88rem;"></div>
+          </div>
+        </div>
+      </div>
 
-            <!-- Loading Skeleton -->
-            <div id="vaultLoading" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 animate-pulse">
-                    <div class="h-5 bg-slate-200 rounded-md w-2/3"></div>
-                    <div class="h-12 bg-slate-100 rounded-xl w-full"></div>
-                    <div class="h-4 bg-slate-100 rounded-md w-1/3"></div>
-                </div>
-                <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 animate-pulse">
-                    <div class="h-5 bg-slate-200 rounded-md w-1/2"></div>
-                    <div class="h-12 bg-slate-100 rounded-xl w-full"></div>
-                    <div class="h-4 bg-slate-100 rounded-md w-1/4"></div>
-                </div>
-            </div>
+      <div id="pageQuick" class="hidden">
+        <div class="card">
+          <div class="doc-title" id="qvTitle">No document selected</div>
+          <div class="doc-meta" id="qvMeta">Open any document from the Vault.</div>
+          <div class="row" style="margin-bottom:12px;">
+            <button id="qvCopyBtn" class="btn btn-primary">Copy Code</button>
+            <button id="qvEditBtn" class="btn btn-outline">Edit</button>
+          </div>
+          <pre id="qvCode"></pre>
+        </div>
+      </div>
+    </main>
+  </section>
 
-            <!-- Document Cards Grid -->
-            <div id="docsGrid" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+  <div id="toast"></div>
 
-            <!-- Empty State -->
-            <div id="vaultEmpty" class="hidden bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-4">
-                <div class="w-14 h-14 mx-auto rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                    <i data-lucide="file-code-2" class="w-7 h-7"></i>
-                </div>
-                <div class="space-y-1 max-w-sm mx-auto">
-                    <h3 class="text-base font-bold text-slate-900" id="emptyTitle">Your vault is empty</h3>
-                    <p class="text-sm text-slate-500" id="emptySubtitle">Save your first code snippet or note to access and copy it from any device.</p>
-                </div>
-                <button id="emptyNewBtn" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-all">
-                    <i data-lucide="plus" class="w-4 h-4"></i>
-                    <span>Create New Document</span>
-                </button>
-            </div>
-        </section>
+  <script>
+    let passcode = localStorage.getItem("cv_pass") || "";
+    let allDocs = [];
+    let editingId = null;
+    let activeDoc = null;
 
-        <!-- ========================================== -->
-        <!-- VIEW 2: EDITOR (CREATE / EDIT DOCUMENT)    -->
-        <!-- ========================================== -->
-        <section id="view-editor" class="hidden space-y-4">
-            <div class="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
-                <!-- Editor Header -->
-                <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
-                    <div class="flex items-center gap-2.5">
-                        <div class="w-8 h-8 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center">
+    const $ = (id) => document.getElementById(id);
+    const toast = (msg) => {
+      const t = $("toast");
+      t.textContent = msg;
+      t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 2200);
+    };
+
+    async function apiCall(payload) {
+      const resp = await fetch("/api/vault", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passcode, ...payload })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Request failed");
+      return data;
+    }
+
+    function switchPage(name) {
+      ["Vault", "Editor", "Quick"].forEach((p) => {
+        $("page" + p).classList.toggle("hidden", p !== name);
+        $("tab" + p).classList.toggle("active", p === name);
+      });
+    }
+    $("tabVault").onclick = () => switchPage("Vault");
+    $("tabEditor").onclick = () => switchPage("Editor");
+    $("tabQuick").onclick = () => switchPage("Quick");
+
+    async function unlockAndLoad(codeInput) {
+      passcode = codeInput;
+      $("authError").textContent = "";
+      try {
+        const data = await apiCall({ action: "list" });
+        localStorage.setItem("cv_pass", passcode);
+        allDocs = data.docs || [];
+        $("authView").classList.add("hidden");
+        $("appView").classList.remove("hidden");
+        renderList();
+      } catch (e) {
+        localStorage.removeItem("cv_pass");
+        $("authView").classList.remove("hidden");
+        $("appView").classList.add("hidden");
+        $("authError").textContent = e.message;
+      }
+    }
+
+    $("unlockBtn").onclick = () => unlockAndLoad($("passInput").value.trim());
+    $("lockBtn").onclick = () => {
+      localStorage.removeItem("cv_pass");
+      passcode = "";
+      $("passInput").value = "";
+      $("appView").classList.add("hidden");
+      $("authView").classList.remove("hidden");
+    };
+    $("refreshBtn").onclick = async () => {
+      toast("Syncing...");
+      await unlockAndLoad(passcode);
+      toast("Synced!");
+    };
+
+    function renderList() {
+      const term = $("searchInput").value.toLowerCase();
+      const filtered = allDocs.filter((d) =>
+        (d.title || "").toLowerCase().includes(term) || (d.code || "").toLowerCase().includes(term)
+      );
+      if (!filtered.length) {
+        $("docList").innerHTML = `<div class="card" style="color:var(--muted);">No documents saved yet. Tap "New / Edit" to add one.</div>`;
+        return;
+      }
+      $("docList").innerHTML = filtered.map((d) => `
+        <div class="card">
+          <div class="doc-title">${esc(d.title || "Untitled")}</div>
+          <div class="doc-meta">${esc(d.lang || "text")}</div>
+          <div class="row">
+            <button class="btn btn-primary" data-copy="${d.id}">Copy</button>
+            <button class="btn btn-outline" data-view="${d.id}">Open</button>
+            <button class="btn btn-outline" data-edit="${d.id}">Edit</button>
+            <button class="btn btn-danger" data-del="${d.id}">Delete</button>
+          </div>
+        </div>
+      `).join("");
+
+      $("docList").querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => {
+        const item = allDocs.find((x) => x.id === b.dataset.copy);
+        navigator.clipboard.writeText(item.code || "");
+        toast("Copied!");
+      });
+      $("docList").querySelectorAll("[data-view]").forEach((b) => b.onclick = () => {
+        activeDoc = allDocs.find((x) => x.id === b.dataset.view);
+        $("qvTitle").textContent = activeDoc.title || "Untitled";
+        $("qvMeta").textContent = activeDoc.lang || "text";
+        $("qvCode").textContent = activeDoc.code || "";
+        switchPage("Quick");
+      });
+      $("docList").querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => {
+        const item = allDocs.find((x) => x.id === b.dataset.edit);
+        editingId = item.id;
+        $("docTitle").value = item.title || "";
+        $("docLang").value = item.lang || "cpp";
+        $("docCode").value = item.code || "";
+        switchPage("Editor");
+      });
+      $("docList").querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+        if (!confirm("Delete this document?")) return;
+        await apiCall({ action: "delete", id: b.dataset.del });
+        toast("Deleted");
+        await unlockAndLoad(passcode);
+      });
+    }
+    $("searchInput").oninput = renderList;
+
+    $("saveBtn").onclick = async () => {
+      $("saveBtn").disabled = true;
+      try {
+        await apiCall({
+          action: "save",
+          id: editingId,
+          title: $("docTitle").value.trim() || "Untitled",
+          lang: $("docLang").value,
+          code: $("docCode").value
+        });
+        editingId = null;
+        toast("Saved to GitHub!");
+        await unlockAndLoad(passcode);
+        switchPage("Vault");
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        $("saveBtn").disabled = false;
+      }
+    };
+
+    $("clearBtn").onclick = () => {
+      editingId = null;
+      $("docTitle").value = "";
+      $("docCode").value = "";
+      $("compileStatus").innerHTML = "";
+    };
+
+    $("qvCopyBtn").onclick = () => {
+      if (!activeDoc) return;
+      navigator.clipboard.writeText(activeDoc.code || "");
+      toast("Copied!");
+    };
+    $("qvEditBtn").onclick = () => {
+      if (!activeDoc) return;
+      editingId = activeDoc.id;
+      $("docTitle").value = activeDoc.title || "";
+      $("docLang").value = activeDoc.lang || "cpp";
+      $("docCode").value = activeDoc.code || "";
+      switchPage("Editor");
+    };
+
+    $("compileBtn").onclick = async () => {
+      const code = $("docCode").value.trim();
+      if (!code) return toast("Paste C++ code first!");
+      $("compileBtn").disabled = true;
+      $("compileStatus").textContent = "Starting GitHub compiler...";
+      try {
+        const data = await apiCall({
+          action: "compile",
+          title: $("docTitle").value.trim() || "firmware",
+          code,
+          board: $("boardSelect").value,
+          libraries: $("libInput").value.trim()
+        });
+        $("compileStatus").innerHTML = `Build started! Wait ~60s, then tap <a href="${data.actionsUrl}" target="_blank" style="color:#1d4ed8;font-weight:700;">GitHub Actions → Download .bin</a>`;
+      } catch (e) {
+        $("compileStatus").innerHTML = `<span style="color:var(--danger);">${esc(e.message)}</span>`;
+      } finally {
+        $("compileBtn").disabled = false;
+      }
+    };
+
+    function esc(s) {
+      return s.replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    if (passcode) unlockAndLoad(passcode);
+  </script>
+</body>
+</html>
+lass="w-8 h-8 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center">
                             <i data-lucide="edit-3" class="w-4 h-4"></i>
                         </div>
                         <div>
