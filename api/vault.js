@@ -6,19 +6,38 @@ export default async function handler(req, res) {
     return res.status(401).json({ error: 'Wrong passcode.' });
   }
 
-  const owner = process.env.GITHUB_OWNER;
-  const repo = process.env.GITHUB_REPO;
-  const token = process.env.GITHUB_TOKEN;
+  const owner = (process.env.GITHUB_OWNER || '').trim();
+  const repo = (process.env.GITHUB_REPO || '').trim();
+  const token = (process.env.GITHUB_TOKEN || '').trim();
+
+  if (!owner || !repo || !token) {
+    return res.status(500).json({ error: 'Missing GITHUB_OWNER, GITHUB_REPO, or GITHUB_TOKEN in Vercel.' });
+  }
+
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
-    'Content-Type': 'application/json'
+    'Content-Type': 'application/json',
+    'X-GitHub-Api-Version': '2022-11-28'
   };
 
   try {
+    // Verify repo access & get default branch (main vs master)
+    const repoInfoResp = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers, cache: 'no-store' });
+    if (!repoInfoResp.ok) {
+      return res.status(repoInfoResp.status).json({
+        error: `Cannot access github.com/${owner}/${repo} (${repoInfoResp.status}). Check GITHUB_OWNER, GITHUB_REPO, and Token permissions in Vercel.`
+      });
+    }
+    const repoInfo = await repoInfoResp.json();
+    const branch = repoInfo.default_branch || 'main';
+
     // 1. LIST ALL SAVED DOCUMENTS
     if (action === 'list') {
-      const r = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/vault_docs`, { headers });
+      const r = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/contents/vault_docs?ref=${branch}&t=${Date.now()}`,
+        { headers, cache: 'no-store' }
+      );
       if (r.status === 404) return res.status(200).json({ docs: [] });
       if (!r.ok) throw new Error(await r.text());
       const files = await r.json();
@@ -26,7 +45,7 @@ export default async function handler(req, res) {
 
       const docs = await Promise.all(
         jsonFiles.map(async (f) => {
-          const fr = await fetch(f.url, { headers });
+          const fr = await fetch(`${f.url}&t=${Date.now()}`, { headers, cache: 'no-store' });
           const fd = await fr.json();
           const parsed = JSON.parse(Buffer.from(fd.content, 'base64').toString('utf8'));
           return { ...parsed, id: f.name.replace('.json', ''), sha: fd.sha };
@@ -41,7 +60,10 @@ export default async function handler(req, res) {
       const docId = id || `doc_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
       let sha;
-      const check = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, { headers });
+      const check = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`,
+        { headers, cache: 'no-store' }
+      );
       if (check.ok) {
         const existing = await check.json();
         sha = existing.sha;
@@ -53,6 +75,7 @@ export default async function handler(req, res) {
         headers,
         body: JSON.stringify({
           message: `Save ${payload.title}`,
+          branch,
           content: Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64'),
           ...(sha ? { sha } : {})
         })
@@ -64,14 +87,17 @@ export default async function handler(req, res) {
     // 3. DELETE DOCUMENT
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
-      const check = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, { headers });
+      const check = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`,
+        { headers, cache: 'no-store' }
+      );
       if (!check.ok) return res.status(200).json({ ok: true });
       const existing = await check.json();
 
       const delResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
         method: 'DELETE',
         headers,
-        body: JSON.stringify({ message: `Delete ${id}`, sha: existing.sha })
+        body: JSON.stringify({ message: `Delete ${id}`, branch, sha: existing.sha })
       });
       if (!delResp.ok) throw new Error(await delResp.text());
       return res.status(200).json({ ok: true });
@@ -86,7 +112,7 @@ export default async function handler(req, res) {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            ref: 'main',
+            ref: branch,
             inputs: {
               code_b64: Buffer.from(code || '', 'utf8').toString('base64'),
               board: board || 'esp32:esp32:esp32',
