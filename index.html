@@ -38,13 +38,13 @@
     pre { background: #f1f5f9; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 0.85rem; white-space: pre-wrap; word-break: break-word; }
     .compiler-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px; margin-top: 12px; }
     .compiler-box h3 { font-size: 0.95rem; margin-bottom: 8px; color: #1e40af; }
+    .error-banner { background: #fee2e2; color: #b91c1c; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 10px; word-break: break-word; }
     #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; }
     #toast.show { opacity: 1; }
   </style>
 </head>
 <body>
 
-  <!-- PASSCODE GATE -->
   <section id="authView" class="auth-wrap">
     <div class="auth-card">
       <h1>CodeVault</h1>
@@ -55,7 +55,6 @@
     </div>
   </section>
 
-  <!-- MAIN APP -->
   <section id="appView" class="hidden">
     <header>
       <span class="brand">CodeVault</span>
@@ -72,6 +71,8 @@
     </nav>
 
     <main>
+      <div id="globalError" class="error-banner hidden"></div>
+
       <div id="pageVault">
         <input id="searchInput" type="search" placeholder="Search saved code or notes..." />
         <div id="docList"><div class="card" style="color:var(--muted);">Loading from GitHub...</div></div>
@@ -134,17 +135,26 @@
       const t = $("toast");
       t.textContent = msg;
       t.classList.add("show");
-      setTimeout(() => t.classList.remove("show"), 2200);
+      setTimeout(() => t.classList.remove("show"), 2500);
+    };
+    const showError = (msg) => {
+      const el = $("globalError");
+      if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
+      el.textContent = "Error: " + msg;
+      el.classList.remove("hidden");
     };
 
     async function apiCall(payload) {
-      const resp = await fetch("/api/vault", {
+      showError("");
+      const resp = await fetch("/api/vault?t=" + Date.now(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ passcode, ...payload })
       });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "Request failed");
+      const text = await resp.text();
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error("Server returned non-JSON: " + text.slice(0, 120)); }
+      if (!resp.ok) throw new Error(data.error || "Request failed (" + resp.status + ")");
       return data;
     }
 
@@ -169,10 +179,16 @@
         $("appView").classList.remove("hidden");
         renderList();
       } catch (e) {
-        localStorage.removeItem("cv_pass");
-        $("authView").classList.remove("hidden");
-        $("appView").classList.add("hidden");
-        $("authError").textContent = e.message;
+        if (e.message.includes("Wrong passcode")) {
+          localStorage.removeItem("cv_pass");
+          $("authView").classList.remove("hidden");
+          $("appView").classList.add("hidden");
+          $("authError").textContent = e.message;
+        } else {
+          $("authView").classList.add("hidden");
+          $("appView").classList.remove("hidden");
+          showError(e.message);
+        }
       }
     }
 
@@ -234,31 +250,43 @@
       });
       $("docList").querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
         if (!confirm("Delete this document?")) return;
-        await apiCall({ action: "delete", id: b.dataset.del });
-        toast("Deleted");
-        await unlockAndLoad(passcode);
+        try {
+          await apiCall({ action: "delete", id: b.dataset.del });
+          toast("Deleted");
+          await unlockAndLoad(passcode);
+        } catch (e) { showError(e.message); }
       });
     }
     $("searchInput").oninput = renderList;
 
     $("saveBtn").onclick = async () => {
+      const titleVal = $("docTitle").value.trim() || "Untitled";
+      const langVal = $("docLang").value;
+      const codeVal = $("docCode").value;
+      if (!codeVal.trim()) return toast("Write or paste some code first!");
+
       $("saveBtn").disabled = true;
+      $("saveBtn").textContent = "Saving...";
       try {
-        await apiCall({
+        const res = await apiCall({
           action: "save",
           id: editingId,
-          title: $("docTitle").value.trim() || "Untitled",
-          lang: $("docLang").value,
-          code: $("docCode").value
+          title: titleVal,
+          lang: langVal,
+          code: codeVal
         });
+        // Optimistically update local list immediately so it appears even before GitHub CDN refreshes
+        const savedDoc = { id: res.id, title: titleVal, lang: langVal, code: codeVal, updatedAt: Date.now() };
+        allDocs = [savedDoc, ...allDocs.filter((d) => d.id !== res.id)];
         editingId = null;
+        renderList();
         toast("Saved to GitHub!");
-        await unlockAndLoad(passcode);
         switchPage("Vault");
       } catch (e) {
-        toast(e.message);
+        showError(e.message);
       } finally {
         $("saveBtn").disabled = false;
+        $("saveBtn").textContent = "Save to GitHub";
       }
     };
 
@@ -305,931 +333,10 @@
     };
 
     function esc(s) {
-      return s.replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+      return String(s).replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
     }
 
     if (passcode) unlockAndLoad(passcode);
   </script>
-</body>
-</html>
-lass="w-8 h-8 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center">
-                            <i data-lucide="edit-3" class="w-4 h-4"></i>
-                        </div>
-                        <div>
-                            <h2 id="editorHeading" class="text-base font-bold text-slate-900">New Document</h2>
-                            <p id="editorSubheading" class="text-xs text-slate-500">Saved automatically to your cloud vault</p>
-                        </div>
-                    </div>
-                    <button id="cancelEditBtn" class="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-200/70 transition-colors">
-                        Cancel
-                    </button>
-                </div>
-
-                <!-- Editor Form -->
-                <form id="docForm" class="p-5 space-y-4">
-                    <input type="hidden" id="docIdInput" value="">
-
-                    <!-- Title & Language Row -->
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div class="sm:col-span-2 space-y-1.5">
-                            <label for="docTitleInput" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider">Title</label>
-                            <input
-                                type="text"
-                                id="docTitleInput"
-                                required
-                                placeholder="e.g., Responsive Navbar, Python API Script..."
-                                class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
-                            >
-                        </div>
-
-                        <div class="space-y-1.5">
-                            <label for="docLangInput" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider">Language / Type</label>
-                            <select
-                                id="docLangInput"
-                                class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
-                            >
-                                <option value="JavaScript">JavaScript</option>
-                                <option value="Python">Python</option>
-                                <option value="HTML">HTML</option>
-                                <option value="CSS">CSS</option>
-                                <option value="Text/Notes">Text / Notes</option>
-                                <option value="Other">Other</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    <!-- Optional Tags -->
-                    <div class="space-y-1.5">
-                        <label for="docTagsInput" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider">
-                            Tags <span class="text-slate-400 font-normal normal-case">(optional, comma separated)</span>
-                        </label>
-                        <input
-                            type="text"
-                            id="docTagsInput"
-                            placeholder="e.g., work, snippet, utils, react"
-                            class="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
-                        >
-                    </div>
-
-                    <!-- Code / Document Content -->
-                    <div class="space-y-1.5">
-                        <div class="flex items-center justify-between">
-                            <label for="docContentInput" class="block text-xs font-semibold text-slate-700 uppercase tracking-wider">Code / Content</label>
-                            <span id="editorStats" class="text-[11px] font-mono text-slate-400">0 lines · 0 chars</span>
-                        </div>
-                        <textarea
-                            id="docContentInput"
-                            required
-                            rows="12"
-                            spellcheck="false"
-                            placeholder="Paste or type your code or document here... (Tab key inserts 2 spaces)"
-                            class="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs sm:text-sm text-slate-800 leading-relaxed placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all resize-y"
-                        ></textarea>
-                    </div>
-
-                    <!-- Submit Bar -->
-                    <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                        <p id="saveStatusMsg" class="text-xs font-medium text-slate-500"></p>
-                        <button
-                            type="submit"
-                            id="saveDocBtn"
-                            class="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-semibold shadow-sm transition-all disabled:opacity-60"
-                        >
-                            <i data-lucide="cloud-upload" class="w-4 h-4"></i>
-                            <span id="saveBtnLabel">Save to Cloud</span>
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </section>
-
-        <!-- ========================================== -->
-        <!-- VIEW 3: QUICK VIEW (READER & ONE-TAP COPY) -->
-        <!-- ========================================== -->
-        <section id="view-viewer" class="hidden space-y-4">
-            <!-- Empty Viewer State (if no doc selected yet) -->
-            <div id="viewerEmpty" class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-3">
-                <div class="w-12 h-12 mx-auto rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center">
-                    <i data-lucide="eye" class="w-6 h-6"></i>
-                </div>
-                <h3 class="text-base font-bold text-slate-800">No document selected</h3>
-                <p class="text-sm text-slate-500">Pick any document from your Vault to read, copy, or download it here.</p>
-                <button id="goToVaultBtn" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors">
-                    <i data-lucide="folder-open" class="w-4 h-4"></i>
-                    <span>Browse Vault</span>
-                </button>
-            </div>
-
-            <!-- Active Document Viewer -->
-            <div id="viewerContent" class="hidden bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
-                <!-- Viewer Header -->
-                <div class="p-5 border-b border-slate-100 space-y-4">
-                    <div class="flex items-start justify-between gap-3">
-                        <div class="space-y-1.5 min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span id="viewerLangBadge" class="px-2.5 py-0.5 rounded-full text-xs font-semibold"></span>
-                                <span id="viewerUpdated" class="text-xs text-slate-400"></span>
-                            </div>
-                            <h2 id="viewerTitle" class="text-xl sm:text-2xl font-bold text-slate-900 break-words"></h2>
-                        </div>
-                        <button id="viewerBackBtn" class="shrink-0 p-2 rounded-xl text-slate-500 hover:bg-slate-100 transition-colors" title="Back to Vault">
-                            <i data-lucide="arrow-left" class="w-5 h-5"></i>
-                        </button>
-                    </div>
-
-                    <!-- Tags Row -->
-                    <div id="viewerTags" class="flex flex-wrap gap-1.5"></div>
-
-                    <!-- Action Bar (Prominent Copy + Edit + Download + Delete) -->
-                    <div class="flex flex-wrap items-center gap-2.5 pt-1">
-                        <button id="viewerCopyBtn" class="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-sm font-semibold shadow-sm transition-all">
-                            <i data-lucide="copy" class="w-4 h-4"></i>
-                            <span>Copy Code</span>
-                        </button>
-
-                        <button id="viewerEditBtn" class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors">
-                            <i data-lucide="pencil" class="w-4 h-4"></i>
-                            <span>Edit</span>
-                        </button>
-
-                        <button id="viewerDownloadBtn" class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors" title="Download as file">
-                            <i data-lucide="download" class="w-4 h-4"></i>
-                            <span class="hidden sm:inline">Download</span>
-                        </button>
-
-                        <button id="viewerDeleteBtn" class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 text-sm font-semibold transition-colors ml-auto" title="Delete document">
-                            <i data-lucide="trash-2" class="w-4 h-4"></i>
-                            <span class="hidden sm:inline">Delete</span>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Code Display Area -->
-                <div class="bg-slate-50/80 p-4 sm:p-5 overflow-x-auto">
-                    <pre class="font-mono text-xs sm:text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words" id="viewerCodeBlock"></pre>
-                </div>
-            </div>
-        </section>
-
-    </main>
-
-    <!-- Mobile Bottom Navigation Bar -->
-    <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 flex items-center justify-around shadow-[0_-4px_12px_rgba(0,0,0,0.03)]">
-        <button data-nav="vault" class="nav-tab-mobile flex flex-col items-center gap-1 px-4 py-1.5 rounded-xl transition-colors">
-            <i data-lucide="folder-open" class="w-5 h-5"></i>
-            <span class="text-[11px] font-semibold">Vault</span>
-        </button>
-        <button data-nav="editor" class="nav-tab-mobile flex flex-col items-center gap-1 px-4 py-1.5 rounded-xl transition-colors">
-            <i data-lucide="plus-circle" class="w-5 h-5"></i>
-            <span id="mobileEditorLabel" class="text-[11px] font-semibold">New Doc</span>
-        </button>
-        <button data-nav="viewer" class="nav-tab-mobile flex flex-col items-center gap-1 px-4 py-1.5 rounded-xl transition-colors">
-            <i data-lucide="eye" class="w-5 h-5"></i>
-            <span class="text-[11px] font-semibold">Quick View</span>
-        </button>
-    </nav>
-
-    <!-- Custom Delete Confirmation Modal (No browser confirm()) -->
-    <div id="deleteModal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-        <div class="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-sm w-full p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
-                    <i data-lucide="alert-triangle" class="w-5 h-5"></i>
-                </div>
-                <div>
-                    <h3 class="text-base font-bold text-slate-900">Delete Document?</h3>
-                    <p class="text-xs text-slate-500">This action cannot be undone.</p>
-                </div>
-            </div>
-            <p class="text-sm text-slate-600">
-                Are you sure you want to permanently delete <strong id="deleteModalDocTitle" class="text-slate-900"></strong> from your cloud vault?
-            </p>
-            <div class="flex items-center justify-end gap-2.5 pt-2">
-                <button id="cancelDeleteBtn" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors">
-                    Cancel
-                </button>
-                <button id="confirmDeleteBtn" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold shadow-sm transition-colors">
-                    Delete
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Toast Notification Container -->
-    <div id="toast" class="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 translate-y-2 transition-all duration-200">
-        <div class="bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 text-sm font-medium">
-            <i id="toastIcon" data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
-            <span id="toastMsg">Copied to clipboard!</span>
-        </div>
-    </div>
-
-    <!-- Firebase & Application Logic -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
-        // ==========================================
-        // 1. STATE & CONFIGURATION
-        // ==========================================
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'codevault-default';
-        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
-
-        let db = null;
-        let auth = null;
-        let currentUser = null;
-        let unsubscribeDocs = null;
-
-        let allDocs = [];
-        let activeView = 'vault'; // 'vault' | 'editor' | 'viewer'
-        let activeCategory = 'All';
-        let searchQuery = '';
-        let selectedDocId = null;
-        let pendingDeleteId = null;
-        let toastTimeout = null;
-
-        // Language badge styles & file extensions
-        const LANG_META = {
-            'Python':     { bg: 'bg-amber-50',   text: 'text-amber-700',   border: 'border-amber-200',   ext: 'py' },
-            'HTML':       { bg: 'bg-orange-50',  text: 'text-orange-700',  border: 'border-orange-200',  ext: 'html' },
-            'CSS':        { bg: 'bg-sky-50',     text: 'text-sky-700',     border: 'border-sky-200',     ext: 'css' },
-            'JavaScript': { bg: 'bg-yellow-50',  text: 'text-yellow-800',  border: 'border-yellow-200',  ext: 'js' },
-            'Text/Notes': { bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200', ext: 'txt' },
-            'Other':      { bg: 'bg-slate-100',  text: 'text-slate-700',   border: 'border-slate-200',   ext: 'txt' }
-        };
-
-        // ==========================================
-        // 2. DOM ELEMENTS
-        // ==========================================
-        const els = {
-            syncDot: document.getElementById('syncDot'),
-            syncText: document.getElementById('syncText'),
-            brandBtn: document.getElementById('brandBtn'),
-            headerNewBtn: document.getElementById('headerNewBtn'),
-            desktopEditorLabel: document.getElementById('desktopEditorLabel'),
-            mobileEditorLabel: document.getElementById('mobileEditorLabel'),
-
-            // Views
-            viewVault: document.getElementById('view-vault'),
-            viewEditor: document.getElementById('view-editor'),
-            viewViewer: document.getElementById('view-viewer'),
-
-            // Vault elements
-            searchInput: document.getElementById('searchInput'),
-            clearSearchBtn: document.getElementById('clearSearchBtn'),
-            categoryFilters: document.getElementById('categoryFilters'),
-            vaultCountLabel: document.getElementById('vaultCountLabel'),
-            vaultLoading: document.getElementById('vaultLoading'),
-            docsGrid: document.getElementById('docsGrid'),
-            vaultEmpty: document.getElementById('vaultEmpty'),
-            emptyTitle: document.getElementById('emptyTitle'),
-            emptySubtitle: document.getElementById('emptySubtitle'),
-            emptyNewBtn: document.getElementById('emptyNewBtn'),
-
-            // Editor elements
-            editorHeading: document.getElementById('editorHeading'),
-            editorSubheading: document.getElementById('editorSubheading'),
-            cancelEditBtn: document.getElementById('cancelEditBtn'),
-            docForm: document.getElementById('docForm'),
-            docIdInput: document.getElementById('docIdInput'),
-            docTitleInput: document.getElementById('docTitleInput'),
-            docLangInput: document.getElementById('docLangInput'),
-            docTagsInput: document.getElementById('docTagsInput'),
-            docContentInput: document.getElementById('docContentInput'),
-            editorStats: document.getElementById('editorStats'),
-            saveStatusMsg: document.getElementById('saveStatusMsg'),
-            saveDocBtn: document.getElementById('saveDocBtn'),
-            saveBtnLabel: document.getElementById('saveBtnLabel'),
-
-            // Viewer elements
-            viewerEmpty: document.getElementById('viewerEmpty'),
-            viewerContent: document.getElementById('viewerContent'),
-            goToVaultBtn: document.getElementById('goToVaultBtn'),
-            viewerLangBadge: document.getElementById('viewerLangBadge'),
-            viewerUpdated: document.getElementById('viewerUpdated'),
-            viewerTitle: document.getElementById('viewerTitle'),
-            viewerBackBtn: document.getElementById('viewerBackBtn'),
-            viewerTags: document.getElementById('viewerTags'),
-            viewerCopyBtn: document.getElementById('viewerCopyBtn'),
-            viewerEditBtn: document.getElementById('viewerEditBtn'),
-            viewerDownloadBtn: document.getElementById('viewerDownloadBtn'),
-            viewerDeleteBtn: document.getElementById('viewerDeleteBtn'),
-            viewerCodeBlock: document.getElementById('viewerCodeBlock'),
-
-            // Delete Modal
-            deleteModal: document.getElementById('deleteModal'),
-            deleteModalDocTitle: document.getElementById('deleteModalDocTitle'),
-            cancelDeleteBtn: document.getElementById('cancelDeleteBtn'),
-            confirmDeleteBtn: document.getElementById('confirmDeleteBtn'),
-
-            // Toast
-            toast: document.getElementById('toast'),
-            toastMsg: document.getElementById('toastMsg'),
-            toastIcon: document.getElementById('toastIcon')
-        };
-
-        // ==========================================
-        // 3. UTILITIES (TOAST, CLIPBOARD, FORMAT)
-        // ==========================================
-        function showToast(message, isError = false) {
-            els.toastMsg.textContent = message;
-            if (isError) {
-                els.toastIcon.setAttribute('data-lucide', 'alert-circle');
-                els.toastIcon.className = 'w-4 h-4 text-red-400';
-            } else {
-                els.toastIcon.setAttribute('data-lucide', 'check-circle-2');
-                els.toastIcon.className = 'w-4 h-4 text-emerald-400';
-            }
-            lucide.createIcons();
-
-            els.toast.classList.remove('opacity-0', 'translate-y-2');
-            els.toast.classList.add('opacity-100', 'translate-y-0');
-
-            if (toastTimeout) clearTimeout(toastTimeout);
-            toastTimeout = setTimeout(() => {
-                els.toast.classList.add('opacity-0', 'translate-y-2');
-                els.toast.classList.remove('opacity-100', 'translate-y-0');
-            }, 2400);
-        }
-
-        // Reliable clipboard copy using execCommand fallback (works in iframes & mobile)
-        function copyToClipboard(text) {
-            try {
-                const tempTextarea = document.createElement('textarea');
-                tempTextarea.value = text;
-                tempTextarea.style.position = 'fixed';
-                tempTextarea.style.left = '-9999px';
-                tempTextarea.style.top = '0';
-                document.body.appendChild(tempTextarea);
-                tempTextarea.focus();
-                tempTextarea.select();
-                const successful = document.execCommand('copy');
-                document.body.removeChild(tempTextarea);
-
-                if (successful) {
-                    showToast('Copied to clipboard!');
-                } else {
-                    showToast('Could not copy text', true);
-                }
-            } catch (err) {
-                console.error('Copy failed:', err);
-                showToast('Could not copy text', true);
-            }
-        }
-
-        function formatRelativeTime(timestamp) {
-            if (!timestamp) return 'Just now';
-            const diffSec = Math.floor((Date.now() - timestamp) / 1000);
-            if (diffSec < 60) return 'Just now';
-            const diffMin = Math.floor(diffSec / 60);
-            if (diffMin < 60) return `${diffMin}m ago`;
-            const diffHr = Math.floor(diffMin / 60);
-            if (diffHr < 24) return `${diffHr}h ago`;
-            const diffDay = Math.floor(diffHr / 24);
-            if (diffDay < 7) return `${diffDay}d ago`;
-            return new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-        }
-
-        function escapeHtml(str) {
-            return String(str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
-        }
-
-        function setSyncStatus(status, text) {
-            els.syncText.textContent = text;
-            els.syncDot.className = 'w-2 h-2 rounded-full';
-            if (status === 'synced') {
-                els.syncDot.classList.add('bg-emerald-500');
-            } else if (status === 'syncing') {
-                els.syncDot.classList.add('bg-amber-400', 'animate-pulse');
-            } else {
-                els.syncDot.classList.add('bg-red-500');
-            }
-        }
-
-        // ==========================================
-        // 4. NAVIGATION & VIEW MANAGEMENT
-        // ==========================================
-        function switchView(viewName) {
-            activeView = viewName;
-
-            els.viewVault.classList.toggle('hidden', viewName !== 'vault');
-            els.viewEditor.classList.toggle('hidden', viewName !== 'editor');
-            els.viewViewer.classList.toggle('hidden', viewName !== 'viewer');
-
-            // Update Desktop Nav Tabs
-            document.querySelectorAll('.nav-tab-desktop').forEach(btn => {
-                const isActive = btn.dataset.nav === viewName;
-                if (isActive) {
-                    btn.className = 'nav-tab-desktop px-4 py-1.5 rounded-lg text-sm font-semibold transition-all flex items-center gap-2 bg-white text-blue-600 shadow-xs';
-                } else {
-                    btn.className = 'nav-tab-desktop px-4 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2 text-slate-600 hover:text-slate-900';
-                }
-            });
-
-            // Update Mobile Bottom Nav Tabs
-            document.querySelectorAll('.nav-tab-mobile').forEach(btn => {
-                const isActive = btn.dataset.nav === viewName;
-                if (isActive) {
-                    btn.className = 'nav-tab-mobile flex flex-col items-center gap-1 px-4 py-1.5 rounded-xl transition-colors text-blue-600 bg-blue-50/70';
-                } else {
-                    btn.className = 'nav-tab-mobile flex flex-col items-center gap-1 px-4 py-1.5 rounded-xl transition-colors text-slate-500 hover:text-slate-800';
-                }
-            });
-
-            if (viewName === 'viewer') {
-                renderViewer();
-            }
-
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
-
-        function openNewDocEditor() {
-            els.docIdInput.value = '';
-            els.docTitleInput.value = '';
-            els.docLangInput.value = 'JavaScript';
-            els.docTagsInput.value = '';
-            els.docContentInput.value = '';
-            els.editorHeading.textContent = 'New Document';
-            els.editorSubheading.textContent = 'Saved automatically to your cloud vault';
-            els.saveBtnLabel.textContent = 'Save to Cloud';
-            els.desktopEditorLabel.textContent = 'New Doc';
-            els.mobileEditorLabel.textContent = 'New Doc';
-            els.saveStatusMsg.textContent = '';
-            updateEditorStats();
-            switchView('editor');
-            setTimeout(() => els.docTitleInput.focus(), 100);
-        }
-
-        function openEditDocEditor(docItem) {
-            els.docIdInput.value = docItem.id;
-            els.docTitleInput.value = docItem.title || '';
-            els.docLangInput.value = docItem.language || 'Other';
-            els.docTagsInput.value = (docItem.tags || []).join(', ');
-            els.docContentInput.value = docItem.content || '';
-            els.editorHeading.textContent = 'Edit Document';
-            els.editorSubheading.textContent = `Editing "${docItem.title}"`;
-            els.saveBtnLabel.textContent = 'Update Document';
-            els.desktopEditorLabel.textContent = 'Edit Doc';
-            els.mobileEditorLabel.textContent = 'Edit Doc';
-            els.saveStatusMsg.textContent = '';
-            updateEditorStats();
-            switchView('editor');
-        }
-
-        function openDocViewer(docId) {
-            selectedDocId = docId;
-            switchView('viewer');
-        }
-
-        // ==========================================
-        // 5. RENDERING: VAULT & QUICK VIEW
-        // ==========================================
-        function updateCategoryPills() {
-            document.querySelectorAll('.cat-pill').forEach(btn => {
-                const isActive = btn.dataset.cat === activeCategory;
-                if (isActive) {
-                    btn.className = 'cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border bg-blue-600 text-white border-blue-600 shadow-xs';
-                } else {
-                    btn.className = 'cat-pill shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border bg-white text-slate-600 border-slate-200 hover:bg-slate-50';
-                }
-            });
-        }
-
-        function renderVault() {
-            els.vaultLoading.classList.add('hidden');
-            updateCategoryPills();
-
-            const q = searchQuery.trim().toLowerCase();
-            const filtered = allDocs.filter(d => {
-                const matchesCat = activeCategory === 'All' || d.language === activeCategory;
-                if (!matchesCat) return false;
-                if (!q) return true;
-                const titleMatch = (d.title || '').toLowerCase().includes(q);
-                const contentMatch = (d.content || '').toLowerCase().includes(q);
-                const tagMatch = (d.tags || []).some(t => t.toLowerCase().includes(q));
-                return titleMatch || contentMatch || tagMatch;
-            });
-
-            // Update count label
-            if (allDocs.length === 0) {
-                els.vaultCountLabel.textContent = '0 saved documents';
-            } else if (filtered.length === allDocs.length) {
-                els.vaultCountLabel.textContent = `${allDocs.length} saved ${allDocs.length === 1 ? 'document' : 'documents'}`;
-            } else {
-                els.vaultCountLabel.textContent = `Showing ${filtered.length} of ${allDocs.length} documents`;
-            }
-
-            if (filtered.length === 0) {
-                els.docsGrid.classList.add('hidden');
-                els.vaultEmpty.classList.remove('hidden');
-                if (allDocs.length > 0) {
-                    els.emptyTitle.textContent = 'No matching documents';
-                    els.emptySubtitle.textContent = 'Try adjusting your search query or switching the category filter.';
-                } else {
-                    els.emptyTitle.textContent = 'Your vault is empty';
-                    els.emptySubtitle.textContent = 'Save your first code snippet or note to access and copy it from any device.';
-                }
-                return;
-            }
-
-            els.vaultEmpty.classList.add('hidden');
-            els.docsGrid.classList.remove('hidden');
-
-            els.docsGrid.innerHTML = filtered.map(d => {
-                const meta = LANG_META[d.language] || LANG_META['Other'];
-                const preview = (d.content || '').split('\n').slice(0, 3).join('\n');
-                const tagsHtml = (d.tags || []).slice(0, 3).map(t =>
-                    `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-medium">#${escapeHtml(t)}</span>`
-                ).join('');
-
-                return `
-                    <article data-doc-id="${d.id}" class="doc-card group bg-white rounded-2xl border border-slate-200/90 hover:border-blue-300 hover:shadow-md p-4 flex flex-col justify-between gap-3 transition-all cursor-pointer">
-                        <div class="space-y-2.5">
-                            <div class="flex items-start justify-between gap-2">
-                                <h3 class="text-base font-bold text-slate-900 group-hover:text-blue-600 transition-colors line-clamp-1">${escapeHtml(d.title || 'Untitled')}</h3>
-                                <span class="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${meta.bg} ${meta.text} ${meta.border}">
-                                    ${escapeHtml(d.language || 'Other')}
-                                </span>
-                            </div>
-
-                            <div class="bg-slate-50 border border-slate-100 rounded-xl p-2.5 overflow-hidden">
-                                <pre class="font-mono text-[11px] text-slate-600 leading-relaxed line-clamp-3 whitespace-pre-wrap break-all">${escapeHtml(preview)}</pre>
-                            </div>
-
-                            ${tagsHtml ? `<div class="flex flex-wrap gap-1.5">${tagsHtml}</div>` : ''}
-                        </div>
-
-                        <div class="flex items-center justify-between pt-2 border-t border-slate-100">
-                            <span class="text-[11px] text-slate-400 flex items-center gap-1">
-                                <i data-lucide="clock" class="w-3 h-3"></i>
-                                ${formatRelativeTime(d.updatedAt)}
-                            </span>
-                            <button
-                                data-copy-id="${d.id}"
-                                class="quick-copy-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-600 hover:text-white text-xs font-semibold transition-colors"
-                                title="Copy code to clipboard"
-                            >
-                                <i data-lucide="copy" class="w-3.5 h-3.5"></i>
-                                <span>Copy</span>
-                            </button>
-                        </div>
-                    </article>
-                `;
-            }).join('');
-
-            lucide.createIcons();
-        }
-
-        function renderViewer() {
-            const docItem = allDocs.find(d => d.id === selectedDocId);
-            if (!docItem) {
-                els.viewerContent.classList.add('hidden');
-                els.viewerEmpty.classList.remove('hidden');
-                return;
-            }
-
-            els.viewerEmpty.classList.add('hidden');
-            els.viewerContent.classList.remove('hidden');
-
-            const meta = LANG_META[docItem.language] || LANG_META['Other'];
-            els.viewerLangBadge.textContent = docItem.language || 'Other';
-            els.viewerLangBadge.className = `px-2.5 py-0.5 rounded-full text-xs font-semibold border ${meta.bg} ${meta.text} ${meta.border}`;
-
-            els.viewerUpdated.textContent = `Updated ${formatRelativeTime(docItem.updatedAt)}`;
-            els.viewerTitle.textContent = docItem.title || 'Untitled';
-            els.viewerCodeBlock.textContent = docItem.content || '';
-
-            const tags = docItem.tags || [];
-            if (tags.length > 0) {
-                els.viewerTags.classList.remove('hidden');
-                els.viewerTags.innerHTML = tags.map(t =>
-                    `<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs font-medium">#${escapeHtml(t)}</span>`
-                ).join('');
-            } else {
-                els.viewerTags.classList.add('hidden');
-                els.viewerTags.innerHTML = '';
-            }
-
-            lucide.createIcons();
-        }
-
-        function updateEditorStats() {
-            const text = els.docContentInput.value;
-            const lines = text ? text.split('\n').length : 0;
-            const chars = text.length;
-            els.editorStats.textContent = `${lines} ${lines === 1 ? 'line' : 'lines'} · ${chars} chars`;
-        }
-
-        // ==========================================
-        // 6. FIREBASE INITIALIZATION & CRUD
-        // ==========================================
-        async function initFirebase() {
-            if (!firebaseConfig) {
-                setSyncStatus('error', 'Cloud config missing');
-                els.vaultLoading.classList.add('hidden');
-                return;
-            }
-
-            try {
-                const app = initializeApp(firebaseConfig);
-                db = getFirestore(app);
-                auth = getAuth(app);
-
-                // RULE 3: Authenticate FIRST before any Firestore queries
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                } else {
-                    await signInAnonymously(auth);
-                }
-
-                onAuthStateChanged(auth, (user) => {
-                    currentUser = user;
-                    if (user) {
-                        setSyncStatus('synced', 'Cloud Synced');
-                        subscribeToDocs(user.uid);
-                    } else {
-                        setSyncStatus('error', 'Signed out');
-                    }
-                });
-            } catch (err) {
-                console.error('Firebase init error:', err);
-                setSyncStatus('error', 'Connection error');
-                showToast('Failed to connect to cloud', true);
-            }
-        }
-
-        function getDocsCollectionRef(uid) {
-            // RULE 1: Strict private user path
-            return collection(db, 'artifacts', appId, 'users', uid, 'documents');
-        }
-
-        function subscribeToDocs(uid) {
-            if (unsubscribeDocs) unsubscribeDocs();
-            if (!currentUser) return;
-
-            const colRef = getDocsCollectionRef(uid);
-
-            // RULE 2: Simple collection query, sort in JavaScript memory
-            unsubscribeDocs = onSnapshot(
-                colRef,
-                (snapshot) => {
-                    allDocs = snapshot.docs.map(d => ({
-                        id: d.id,
-                        ...d.data()
-                    }));
-
-                    // Sort newest updated first in JS memory
-                    allDocs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-
-                    renderVault();
-                    if (activeView === 'viewer') {
-                        renderViewer();
-                    }
-                },
-                (error) => {
-                    console.error('Firestore snapshot error:', error);
-                    setSyncStatus('error', 'Sync error');
-                    showToast('Error loading documents', true);
-                }
-            );
-        }
-
-        async function handleSaveDocument(e) {
-            e.preventDefault();
-            if (!currentUser) {
-                showToast('Not connected to cloud yet', true);
-                return;
-            }
-
-            const id = els.docIdInput.value.trim();
-            const title = els.docTitleInput.value.trim();
-            const language = els.docLangInput.value;
-            const content = els.docContentInput.value;
-            const tags = els.docTagsInput.value
-                .split(',')
-                .map(t => t.trim().replace(/^#/, ''))
-                .filter(Boolean);
-
-            if (!title || !content) {
-                showToast('Please enter a title and content', true);
-                return;
-            }
-
-            els.saveDocBtn.disabled = true;
-            els.saveStatusMsg.textContent = 'Saving to cloud...';
-            setSyncStatus('syncing', 'Saving...');
-
-            try {
-                const now = Date.now();
-                const colRef = getDocsCollectionRef(currentUser.uid);
-
-                if (id) {
-                    const docRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'documents', id);
-                    await updateDoc(docRef, {
-                        title,
-                        language,
-                        tags,
-                        content,
-                        updatedAt: now
-                    });
-                    selectedDocId = id;
-                    showToast('Document updated!');
-                } else {
-                    const newDocRef = await addDoc(colRef, {
-                        title,
-                        language,
-                        tags,
-                        content,
-                        createdAt: now,
-                        updatedAt: now
-                    });
-                    selectedDocId = newDocRef.id;
-                    showToast('Saved to cloud!');
-                }
-
-                setSyncStatus('synced', 'Cloud Synced');
-                els.desktopEditorLabel.textContent = 'New Doc';
-                els.mobileEditorLabel.textContent = 'New Doc';
-                switchView('viewer');
-            } catch (err) {
-                console.error('Save error:', err);
-                setSyncStatus('error', 'Save failed');
-                els.saveStatusMsg.textContent = 'Could not save. Please try again.';
-                showToast('Failed to save document', true);
-            } finally {
-                els.saveDocBtn.disabled = false;
-            }
-        }
-
-        async function handleDeleteDocument() {
-            if (!currentUser || !pendingDeleteId) return;
-
-            els.confirmDeleteBtn.disabled = true;
-            setSyncStatus('syncing', 'Deleting...');
-
-            try {
-                const docRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'documents', pendingDeleteId);
-                await deleteDoc(docRef);
-
-                if (selectedDocId === pendingDeleteId) {
-                    selectedDocId = null;
-                }
-                pendingDeleteId = null;
-                els.deleteModal.classList.add('hidden');
-                setSyncStatus('synced', 'Cloud Synced');
-                showToast('Document deleted');
-                switchView('vault');
-            } catch (err) {
-                console.error('Delete error:', err);
-                setSyncStatus('error', 'Delete failed');
-                showToast('Failed to delete document', true);
-            } finally {
-                els.confirmDeleteBtn.disabled = false;
-            }
-        }
-
-        function downloadActiveDocument() {
-            const docItem = allDocs.find(d => d.id === selectedDocId);
-            if (!docItem) return;
-
-            const meta = LANG_META[docItem.language] || LANG_META['Other'];
-            const safeName = (docItem.title || 'document').replace(/[^a-z0-9_\-]/gi, '_').toLowerCase();
-            const filename = `${safeName}.${meta.ext}`;
-
-            const blob = new Blob([docItem.content || ''], { type: 'text/plain;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-            showToast(`Downloaded ${filename}`);
-        }
-
-        // ==========================================
-        // 7. EVENT LISTENERS
-        // ==========================================
-        // Navigation tabs (Desktop & Mobile)
-        document.querySelectorAll('[data-nav]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const target = btn.dataset.nav;
-                if (target === 'editor' && !els.docIdInput.value) {
-                    openNewDocEditor();
-                } else {
-                    switchView(target);
-                }
-            });
-        });
-
-        els.brandBtn.addEventListener('click', () => switchView('vault'));
-        els.headerNewBtn.addEventListener('click', openNewDocEditor);
-        els.emptyNewBtn.addEventListener('click', openNewDocEditor);
-        els.goToVaultBtn.addEventListener('click', () => switchView('vault'));
-        els.viewerBackBtn.addEventListener('click', () => switchView('vault'));
-
-        els.cancelEditBtn.addEventListener('click', () => {
-            els.docIdInput.value = '';
-            els.desktopEditorLabel.textContent = 'New Doc';
-            els.mobileEditorLabel.textContent = 'New Doc';
-            switchView(selectedDocId ? 'viewer' : 'vault');
-        });
-
-        // Search input
-        els.searchInput.addEventListener('input', (e) => {
-            searchQuery = e.target.value;
-            els.clearSearchBtn.classList.toggle('hidden', !searchQuery);
-            renderVault();
-        });
-
-        els.clearSearchBtn.addEventListener('click', () => {
-            searchQuery = '';
-            els.searchInput.value = '';
-            els.clearSearchBtn.classList.add('hidden');
-            renderVault();
-            els.searchInput.focus();
-        });
-
-        // Category pills
-        els.categoryFilters.addEventListener('click', (e) => {
-            const btn = e.target.closest('.cat-pill');
-            if (!btn) return;
-            activeCategory = btn.dataset.cat;
-            renderVault();
-        });
-
-        // Vault card click & quick copy delegation
-        els.docsGrid.addEventListener('click', (e) => {
-            const copyBtn = e.target.closest('.quick-copy-btn');
-            if (copyBtn) {
-                e.stopPropagation();
-                const id = copyBtn.dataset.copyId;
-                const docItem = allDocs.find(d => d.id === id);
-                if (docItem) copyToClipboard(docItem.content || '');
-                return;
-            }
-
-            const card = e.target.closest('.doc-card');
-            if (card) {
-                openDocViewer(card.dataset.docId);
-            }
-        });
-
-        // Editor form submit & Tab key support
-        els.docForm.addEventListener('submit', handleSaveDocument);
-        els.docContentInput.addEventListener('input', updateEditorStats);
-        els.docContentInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Tab') {
-                e.preventDefault();
-                const start = els.docContentInput.selectionStart;
-                const end = els.docContentInput.selectionEnd;
-                const val = els.docContentInput.value;
-                els.docContentInput.value = val.substring(0, start) + '  ' + val.substring(end);
-                els.docContentInput.selectionStart = els.docContentInput.selectionEnd = start + 2;
-                updateEditorStats();
-            }
-        });
-
-        // Viewer actions
-        els.viewerCopyBtn.addEventListener('click', () => {
-            const docItem = allDocs.find(d => d.id === selectedDocId);
-            if (docItem) copyToClipboard(docItem.content || '');
-        });
-
-        els.viewerEditBtn.addEventListener('click', () => {
-            const docItem = allDocs.find(d => d.id === selectedDocId);
-            if (docItem) openEditDocEditor(docItem);
-        });
-
-        els.viewerDownloadBtn.addEventListener('click', downloadActiveDocument);
-
-        els.viewerDeleteBtn.addEventListener('click', () => {
-            const docItem = allDocs.find(d => d.id === selectedDocId);
-            if (!docItem) return;
-            pendingDeleteId = docItem.id;
-            els.deleteModalDocTitle.textContent = `"${docItem.title || 'Untitled'}"`;
-            els.deleteModal.classList.remove('hidden');
-        });
-
-        // Delete Modal buttons
-        els.cancelDeleteBtn.addEventListener('click', () => {
-            pendingDeleteId = null;
-            els.deleteModal.classList.add('hidden');
-        });
-        els.confirmDeleteBtn.addEventListener('click', handleDeleteDocument);
-
-        // ==========================================
-        // 8. BOOTSTRAP
-        // ==========================================
-        lucide.createIcons();
-        switchView('vault');
-        initFirebase();
-    </script>
 </body>
 </html>
