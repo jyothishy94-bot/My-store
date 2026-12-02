@@ -35,6 +35,8 @@
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .doc-title { font-weight: 700; font-size: 1rem; margin-bottom: 4px; }
     .doc-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
+    .badge-enc { display: inline-block; background: #dcfce7; color: #166534; font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 6px; margin-left: 6px; }
+    .badge-raw { display: inline-block; background: #dbeafe; color: #1e40af; font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 6px; margin-left: 6px; }
     pre { background: #f1f5f9; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 0.85rem; white-space: pre-wrap; word-break: break-word; }
     .compiler-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px; margin-top: 12px; }
     .compiler-box h3 { font-size: 0.95rem; margin-bottom: 8px; color: #1e40af; }
@@ -48,7 +50,7 @@
   <section id="authView" class="auth-wrap">
     <div class="auth-card">
       <h1>CodeVault</h1>
-      <p>Enter your secret passcode to unlock your cloud vault &amp; .bin compiler.</p>
+      <p>Enter your secret passcode to unlock &amp; decrypt your cloud vault &amp; .bin compiler.</p>
       <input id="passInput" type="password" placeholder="Secret Passcode" />
       <button id="unlockBtn" class="btn btn-primary btn-full">Unlock Vault</button>
       <p id="authError" style="color:var(--danger); margin-top:10px; font-size:0.85rem;"></p>
@@ -80,14 +82,15 @@
 
       <div id="pageEditor" class="hidden">
         <div class="card">
-          <input id="docTitle" type="text" placeholder="File title (e.g., ESP32_Robot.ino)" />
+          <input id="docTitle" type="text" placeholder="File title (e.g., Gemini API Key or ESP32_Robot.ino)" />
           <select id="docLang">
-            <option value="cpp">C++ / Arduino (.ino / .cpp)</option>
-            <option value="python">Python (.py)</option>
-            <option value="html">HTML / CSS / JS</option>
-            <option value="text">Plain Note (.txt)</option>
+            <option value="cpp">C++ / Arduino (.ino / .cpp) — Unencrypted for Compiler</option>
+            <option value="secret">API Key / Secret — AES-256 Encrypted</option>
+            <option value="text">Plain Note (.txt) — AES-256 Encrypted</option>
+            <option value="python">Python (.py) — AES-256 Encrypted</option>
+            <option value="html">HTML / CSS / JS — AES-256 Encrypted</option>
           </select>
-          <textarea id="docCode" placeholder="Paste or write your code here..."></textarea>
+          <textarea id="docCode" placeholder="Paste or write your code or API key here..."></textarea>
           <div class="row">
             <button id="saveBtn" class="btn btn-primary">Save to GitHub</button>
             <button id="clearBtn" class="btn btn-outline">New Blank</button>
@@ -130,6 +133,8 @@
     let editingId = null;
     let activeDoc = null;
 
+    const SECRET_REGEX = /AIza[0-9A-Za-z\-_]{35}|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}/;
+
     const $ = (id) => document.getElementById(id);
     const toast = (msg) => {
       const t = $("toast");
@@ -143,6 +148,69 @@
       el.textContent = "Error: " + msg;
       el.classList.remove("hidden");
     };
+
+    // --- Client-side AES-256-GCM Encryption using Vault Passcode ---
+    function bytesToB64(bytes) {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    function b64ToBytes(b64) {
+      const bin = atob(b64.replace(/\s/g, ""));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    }
+
+    async function deriveKey(pass, salt) {
+      const baseKey = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(pass),
+        "PBKDF2",
+        false,
+        ["deriveKey"]
+      );
+      return crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+        baseKey,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    }
+
+    async function encryptText(plainText, pass) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await deriveKey(pass, salt);
+      const cipher = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        key,
+        new TextEncoder().encode(plainText)
+      );
+      const packed = new Uint8Array(28 + cipher.byteLength);
+      packed.set(salt, 0);
+      packed.set(iv, 16);
+      packed.set(new Uint8Array(cipher), 28);
+      return "ENC_V1:" + bytesToB64(packed);
+    }
+
+    async function decryptText(storedText, pass) {
+      if (!storedText || !storedText.startsWith("ENC_V1:")) return storedText;
+      try {
+        const packed = b64ToBytes(storedText.slice(7));
+        const key = await deriveKey(pass, packed.slice(0, 16));
+        const plain = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: packed.slice(16, 28) },
+          key,
+          packed.slice(28)
+        );
+        return new TextDecoder().decode(plain);
+      } catch {
+        return "[Encrypted with a different passcode]";
+      }
+    }
 
     async function apiCall(payload) {
       showError("");
@@ -174,7 +242,16 @@
       try {
         const data = await apiCall({ action: "list" });
         localStorage.setItem("cv_pass", passcode);
-        allDocs = data.docs || [];
+
+        const rawDocs = data.docs || [];
+        allDocs = await Promise.all(
+          rawDocs.map(async (d) => ({
+            ...d,
+            isEncrypted: (d.code || "").startsWith("ENC_V1:"),
+            code: await decryptText(d.code || "", passcode)
+          }))
+        );
+
         $("authView").classList.add("hidden");
         $("appView").classList.remove("hidden");
         renderList();
@@ -193,10 +270,14 @@
     }
 
     $("unlockBtn").onclick = () => unlockAndLoad($("passInput").value.trim());
+    $("passInput").onkeydown = (e) => { if (e.key === "Enter") unlockAndLoad($("passInput").value.trim()); };
     $("lockBtn").onclick = () => {
       localStorage.removeItem("cv_pass");
       passcode = "";
+      allDocs = [];
       $("passInput").value = "";
+      $("docCode").value = "";
+      $("qvCode").textContent = "";
       $("appView").classList.add("hidden");
       $("authView").classList.remove("hidden");
     };
@@ -217,7 +298,12 @@
       }
       $("docList").innerHTML = filtered.map((d) => `
         <div class="card">
-          <div class="doc-title">${esc(d.title || "Untitled")}</div>
+          <div class="doc-title">
+            ${esc(d.title || "Untitled")}
+            ${d.lang === "cpp"
+              ? '<span class="badge-raw">C++ Raw</span>'
+              : '<span class="badge-enc">AES-256 Encrypted</span>'}
+          </div>
           <div class="doc-meta">${esc(d.lang || "text")}</div>
           <div class="row">
             <button class="btn btn-primary" data-copy="${d.id}">Copy</button>
@@ -244,7 +330,7 @@
         const item = allDocs.find((x) => x.id === b.dataset.edit);
         editingId = item.id;
         $("docTitle").value = item.title || "";
-        $("docLang").value = item.lang || "cpp";
+        $("docLang").value = item.lang || "secret";
         $("docCode").value = item.code || "";
         switchPage("Editor");
       });
@@ -262,25 +348,42 @@
     $("saveBtn").onclick = async () => {
       const titleVal = $("docTitle").value.trim() || "Untitled";
       const langVal = $("docLang").value;
-      const codeVal = $("docCode").value;
-      if (!codeVal.trim()) return toast("Write or paste some code first!");
+      const rawCodeVal = $("docCode").value;
+      if (!rawCodeVal.trim()) return toast("Write or paste some code first!");
+
+      // Keep C++ unencrypted so GitHub Actions can compile it, and block accidental raw API keys inside C++
+      if (langVal === "cpp" && SECRET_REGEX.test(rawCodeVal)) {
+        showError('C++ files stay unencrypted for compilation, so GitHub will block raw API keys. Change the dropdown above to "API Key / Secret" to save your Gemini key encrypted, or use "YOUR_GEMINI_API_KEY" inside C++ code.');
+        return;
+      }
 
       $("saveBtn").disabled = true;
-      $("saveBtn").textContent = "Saving...";
+      $("saveBtn").textContent = langVal === "cpp" ? "Saving C++..." : "Encrypting & Saving...";
       try {
+        const payloadCode = langVal === "cpp"
+          ? rawCodeVal
+          : await encryptText(rawCodeVal, passcode);
+
         const res = await apiCall({
           action: "save",
           id: editingId,
           title: titleVal,
           lang: langVal,
-          code: codeVal
+          code: payloadCode
         });
-        // Optimistically update local list immediately so it appears even before GitHub CDN refreshes
-        const savedDoc = { id: res.id, title: titleVal, lang: langVal, code: codeVal, updatedAt: Date.now() };
+
+        const savedDoc = {
+          id: res.id,
+          title: titleVal,
+          lang: langVal,
+          code: rawCodeVal,
+          isEncrypted: langVal !== "cpp",
+          updatedAt: Date.now()
+        };
         allDocs = [savedDoc, ...allDocs.filter((d) => d.id !== res.id)];
         editingId = null;
         renderList();
-        toast("Saved to GitHub!");
+        toast(langVal === "cpp" ? "Saved C++ to GitHub!" : "Encrypted & Saved to GitHub!");
         switchPage("Vault");
       } catch (e) {
         showError(e.message);
@@ -306,7 +409,7 @@
       if (!activeDoc) return;
       editingId = activeDoc.id;
       $("docTitle").value = activeDoc.title || "";
-      $("docLang").value = activeDoc.lang || "cpp";
+      $("docLang").value = activeDoc.lang || "secret";
       $("docCode").value = activeDoc.code || "";
       switchPage("Editor");
     };
