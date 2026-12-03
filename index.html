@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CodeVault — Personal Cloud & Compiler</title>
+  <title>CodeVault — Cloud Compiler, USB/OTA Flasher & Serial Monitor</title>
   <style>
     :root {
       --bg: #f8fafc; --surface: #ffffff; --border: #e2e8f0;
       --text: #0f172a; --muted: #64748b; --primary: #2563eb;
-      --danger: #dc2626; --success: #16a34a;
+      --danger: #dc2626; --success: #16a34a; --dark: #0f172a;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body { background: var(--bg); color: var(--text); min-height: 100vh; }
@@ -20,27 +20,31 @@
     header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 10; }
     .brand { font-weight: 700; font-size: 1.1rem; color: var(--primary); }
     .nav { display: flex; gap: 6px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
-    .nav button { flex: 1; padding: 9px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; font-weight: 600; cursor: pointer; }
+    .nav button { flex: 1; padding: 9px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.85rem; }
     .nav button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
     main { max-width: 900px; margin: 0 auto; padding: 16px; }
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
     input, select, textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.95rem; margin-bottom: 10px; background: #fff; color: var(--text); }
-    textarea { min-height: 280px; font-family: ui-monospace, monospace; font-size: 0.88rem; line-height: 1.45; resize: vertical; }
-    .btn { padding: 10px 14px; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.9rem; }
+    textarea { min-height: 240px; font-family: ui-monospace, monospace; font-size: 0.88rem; line-height: 1.45; resize: vertical; }
+    .btn { padding: 10px 14px; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.88rem; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn-primary { background: var(--primary); color: #fff; }
     .btn-outline { background: #fff; color: var(--text); border: 1px solid var(--border); }
     .btn-danger { background: #fee2e2; color: var(--danger); }
     .btn-success { background: var(--success); color: #fff; }
+    .btn-dark { background: var(--dark); color: #fff; }
     .btn-full { width: 100%; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .doc-title { font-weight: 700; font-size: 1rem; margin-bottom: 4px; }
     .doc-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
-    .badge-enc { display: inline-block; background: #dcfce7; color: #166534; font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 6px; margin-left: 6px; }
-    .badge-raw { display: inline-block; background: #dbeafe; color: #1e40af; font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 6px; margin-left: 6px; }
     pre { background: #f1f5f9; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 0.85rem; white-space: pre-wrap; word-break: break-word; }
-    .compiler-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px; margin-top: 12px; }
-    .compiler-box h3 { font-size: 0.95rem; margin-bottom: 8px; color: #1e40af; }
+    .panel-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px; margin-top: 12px; }
+    .panel-box h3 { font-size: 0.95rem; margin-bottom: 8px; color: #1e40af; }
+    .flash-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 14px; margin-top: 12px; }
+    .flash-box h3 { font-size: 0.95rem; margin-bottom: 8px; color: #166534; }
+    .serial-log { background: #0f172a; color: #22c55e; font-family: ui-monospace, monospace; font-size: 0.82rem; height: 260px; overflow-y: auto; padding: 12px; border-radius: 8px; white-space: pre-wrap; word-break: break-all; margin-bottom: 10px; }
     .error-banner { background: #fee2e2; color: #b91c1c; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 10px; word-break: break-word; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #dbeafe; color: #1e40af; margin-bottom: 8px; }
     #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; }
     #toast.show { opacity: 1; }
   </style>
@@ -50,7 +54,7 @@
   <section id="authView" class="auth-wrap">
     <div class="auth-card">
       <h1>CodeVault</h1>
-      <p>Enter your secret passcode to unlock &amp; decrypt your cloud vault &amp; .bin compiler.</p>
+      <p>Enter your secret passcode to unlock your vault, direct USB/OTA flasher &amp; Serial Monitor.</p>
       <input id="passInput" type="password" placeholder="Secret Passcode" />
       <button id="unlockBtn" class="btn btn-primary btn-full">Unlock Vault</button>
       <p id="authError" style="color:var(--danger); margin-top:10px; font-size:0.85rem;"></p>
@@ -68,49 +72,97 @@
 
     <nav class="nav">
       <button id="tabVault" class="active">Vault</button>
-      <button id="tabEditor">New / Edit</button>
-      <button id="tabQuick">Quick View</button>
+      <button id="tabEditor">Code &amp; Flash</button>
+      <button id="tabSerial">Serial Monitor</button>
+      <button id="tabQuick">View</button>
     </nav>
 
     <main>
       <div id="globalError" class="error-banner hidden"></div>
 
+      <!-- TAB 1: VAULT -->
       <div id="pageVault">
         <input id="searchInput" type="search" placeholder="Search saved code or notes..." />
         <div id="docList"><div class="card" style="color:var(--muted);">Loading from GitHub...</div></div>
       </div>
 
+      <!-- TAB 2: EDITOR + AUTO COMPILER + WIRED/OTA FLASHER -->
       <div id="pageEditor" class="hidden">
         <div class="card">
-          <input id="docTitle" type="text" placeholder="File title (e.g., Gemini API Key or ESP32_Robot.ino)" />
+          <input id="docTitle" type="text" placeholder="File title (e.g., SmartCare_ESP32S3.ino)" />
           <select id="docLang">
-            <option value="cpp">C++ / Arduino (.ino / .cpp) — Unencrypted for Compiler</option>
-            <option value="secret">API Key / Secret — AES-256 Encrypted</option>
-            <option value="text">Plain Note (.txt) — AES-256 Encrypted</option>
-            <option value="python">Python (.py) — AES-256 Encrypted</option>
-            <option value="html">HTML / CSS / JS — AES-256 Encrypted</option>
+            <option value="cpp">C++ / Arduino (.ino / .cpp)</option>
+            <option value="python">Python (.py)</option>
+            <option value="html">HTML / CSS / JS</option>
+            <option value="text">Plain Note (.txt)</option>
           </select>
-          <textarea id="docCode" placeholder="Paste or write your code or API key here..."></textarea>
+          <textarea id="docCode" placeholder="Paste or write your code here..."></textarea>
           <div class="row">
-            <button id="saveBtn" class="btn btn-primary">Save to GitHub</button>
+            <button id="saveBtn" class="btn btn-primary">Save to Cloud</button>
             <button id="clearBtn" class="btn btn-outline">New Blank</button>
           </div>
 
-          <div class="compiler-box">
-            <h3>Cloud C++ / Arduino Compiler (.bin)</h3>
+          <!-- STEP A: COMPILE -->
+          <div class="panel-box">
+            <h3>1. Auto Cloud Compiler (Zero-Click .bin Fetch)</h3>
             <select id="boardSelect">
-              <option value="esp32:esp32:esp32">ESP32 Dev Module (.bin)</option>
-              <option value="esp32:esp32:esp32s3">ESP32-S3 (.bin)</option>
-              <option value="esp8266:esp8266:nodemcuv2">ESP8266 NodeMCU (.bin)</option>
-              <option value="arduino:avr:uno">Arduino Uno (.hex)</option>
+              <option value="esp32:esp32:esp32s3">ESP32-S3 (USB CDC OTG + PSRAM Enabled)</option>
+              <option value="esp32:esp32:esp32">ESP32 Dev Module</option>
+              <option value="esp8266:esp8266:nodemcuv2">ESP8266 NodeMCU</option>
+              <option value="arduino:avr:uno">Arduino Uno</option>
             </select>
             <input id="libInput" type="text" placeholder="Optional libraries (e.g., ArduinoJson, ESP32Servo)" />
-            <button id="compileBtn" class="btn btn-success btn-full">Compile on GitHub → Get .bin</button>
-            <div id="compileStatus" style="margin-top:8px; font-size:0.88rem;"></div>
+            <button id="compileBtn" class="btn btn-primary btn-full">Compile Firmware Automatically</button>
+            <div id="compileStatus" style="margin-top:8px; font-size:0.86rem; color:#1e3a8a;"></div>
+          </div>
+
+          <!-- STEP B: DIRECT UPLOAD (WIRED USB + WIFI OTA) -->
+          <div id="flashPanel" class="flash-box hidden">
+            <h3>2. Direct ESP Upload (Ready!)</h3>
+            <div id="binBadge" class="badge">Firmware loaded in memory</div>
+
+            <div class="row" style="margin-bottom:10px;">
+              <button id="usbFlashBtn" class="btn btn-success" style="flex:1;">⚡ Flash via USB-OTG</button>
+              <button id="dlBinBtn" class="btn btn-outline">⬇ Save .bin</button>
+            </div>
+
+            <div style="border-top:1px solid #bbf7d0; padding-top:10px; margin-top:6px;">
+              <label style="font-size:0.84rem; font-weight:600; color:#166534; display:block; margin-bottom:4px;">
+                📡 Over-The-Air (Wi-Fi OTA Upload)
+              </label>
+              <div class="row">
+                <input id="otaIpInput" type="text" placeholder="ESP32 IP (e.g., 192.168.1.45)" style="flex:1; margin-bottom:0;" />
+                <button id="otaFlashBtn" class="btn btn-dark">Upload OTA</button>
+              </div>
+              <button id="copyOtaSnippetBtn" class="btn btn-outline" style="margin-top:8px; font-size:0.78rem; padding:6px 10px;">
+                Copy ESP32 OTA Receiver Code (Add once to your sketch)
+              </button>
+            </div>
+
+            <div id="flashLog" style="margin-top:10px; font-family:ui-monospace,monospace; font-size:0.8rem; color:#14532d; white-space:pre-wrap;"></div>
           </div>
         </div>
       </div>
 
+      <!-- TAB 3: LIVE SERIAL MONITOR -->
+      <div id="pageSerial" class="hidden">
+        <div class="card">
+          <div class="doc-title">USB-OTG Serial Monitor (115200 Baud)</div>
+          <div class="doc-meta">Reads native USB CDC output directly from your ESP32-S3 OTG port.</div>
+          <div class="row" style="margin-bottom:10px;">
+            <button id="serialConnectBtn" class="btn btn-success">Connect USB Serial</button>
+            <button id="serialDisconnectBtn" class="btn btn-danger hidden">Disconnect</button>
+            <button id="serialClearBtn" class="btn btn-outline">Clear</button>
+          </div>
+          <div id="serialOutput" class="serial-log">Waiting for USB serial connection...\n</div>
+          <div class="row">
+            <input id="serialInput" type="text" placeholder="Send command to ESP32..." style="flex:1; margin-bottom:0;" />
+            <button id="serialSendBtn" class="btn btn-primary">Send</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: QUICK VIEW -->
       <div id="pageQuick" class="hidden">
         <div class="card">
           <div class="doc-title" id="qvTitle">No document selected</div>
@@ -127,13 +179,21 @@
 
   <div id="toast"></div>
 
-  <script>
+  <script type="module">
+    import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.4.3/bundle.js";
+
     let passcode = localStorage.getItem("cv_pass") || "";
     let allDocs = [];
     let editingId = null;
     let activeDoc = null;
+    let compiledBinBytes = null;
+    let compiledBinBinaryString = "";
+    let compiledName = "firmware.bin";
 
-    const SECRET_REGEX = /AIza[0-9A-Za-z\-_]{35}|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|gho_[a-zA-Z0-9]{36}/;
+    // Serial Monitor State
+    let serialPort = null;
+    let serialReader = null;
+    let serialKeepReading = false;
 
     const $ = (id) => document.getElementById(id);
     const toast = (msg) => {
@@ -149,69 +209,6 @@
       el.classList.remove("hidden");
     };
 
-    // --- Client-side AES-256-GCM Encryption using Vault Passcode ---
-    function bytesToB64(bytes) {
-      let bin = "";
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      return btoa(bin);
-    }
-
-    function b64ToBytes(b64) {
-      const bin = atob(b64.replace(/\s/g, ""));
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return bytes;
-    }
-
-    async function deriveKey(pass, salt) {
-      const baseKey = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(pass),
-        "PBKDF2",
-        false,
-        ["deriveKey"]
-      );
-      return crypto.subtle.deriveKey(
-        { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
-        baseKey,
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"]
-      );
-    }
-
-    async function encryptText(plainText, pass) {
-      const salt = crypto.getRandomValues(new Uint8Array(16));
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const key = await deriveKey(pass, salt);
-      const cipher = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv },
-        key,
-        new TextEncoder().encode(plainText)
-      );
-      const packed = new Uint8Array(28 + cipher.byteLength);
-      packed.set(salt, 0);
-      packed.set(iv, 16);
-      packed.set(new Uint8Array(cipher), 28);
-      return "ENC_V1:" + bytesToB64(packed);
-    }
-
-    async function decryptText(storedText, pass) {
-      if (!storedText || !storedText.startsWith("ENC_V1:")) return storedText;
-      try {
-        const packed = b64ToBytes(storedText.slice(7));
-        const key = await deriveKey(pass, packed.slice(0, 16));
-        const plain = await crypto.subtle.decrypt(
-          { name: "AES-GCM", iv: packed.slice(16, 28) },
-          key,
-          packed.slice(28)
-        );
-        return new TextDecoder().decode(plain);
-      } catch {
-        return "[Encrypted with a different passcode]";
-      }
-    }
-
     async function apiCall(payload) {
       showError("");
       const resp = await fetch("/api/vault?t=" + Date.now(), {
@@ -221,19 +218,20 @@
       });
       const text = await resp.text();
       let data;
-      try { data = JSON.parse(text); } catch { throw new Error("Server returned non-JSON: " + text.slice(0, 120)); }
-      if (!resp.ok) throw new Error(data.error || "Request failed (" + resp.status + ")");
+      try { data = JSON.parse(text); } catch { throw new Error("Server error: " + text.slice(0, 120)); }
+      if (!resp.ok) throw new Error(data.error || "Request failed");
       return data;
     }
 
     function switchPage(name) {
-      ["Vault", "Editor", "Quick"].forEach((p) => {
+      ["Vault", "Editor", "Serial", "Quick"].forEach((p) => {
         $("page" + p).classList.toggle("hidden", p !== name);
         $("tab" + p).classList.toggle("active", p === name);
       });
     }
     $("tabVault").onclick = () => switchPage("Vault");
     $("tabEditor").onclick = () => switchPage("Editor");
+    $("tabSerial").onclick = () => switchPage("Serial");
     $("tabQuick").onclick = () => switchPage("Quick");
 
     async function unlockAndLoad(codeInput) {
@@ -242,16 +240,7 @@
       try {
         const data = await apiCall({ action: "list" });
         localStorage.setItem("cv_pass", passcode);
-
-        const rawDocs = data.docs || [];
-        allDocs = await Promise.all(
-          rawDocs.map(async (d) => ({
-            ...d,
-            isEncrypted: (d.code || "").startsWith("ENC_V1:"),
-            code: await decryptText(d.code || "", passcode)
-          }))
-        );
-
+        allDocs = data.docs || [];
         $("authView").classList.add("hidden");
         $("appView").classList.remove("hidden");
         renderList();
@@ -270,14 +259,10 @@
     }
 
     $("unlockBtn").onclick = () => unlockAndLoad($("passInput").value.trim());
-    $("passInput").onkeydown = (e) => { if (e.key === "Enter") unlockAndLoad($("passInput").value.trim()); };
     $("lockBtn").onclick = () => {
       localStorage.removeItem("cv_pass");
       passcode = "";
-      allDocs = [];
       $("passInput").value = "";
-      $("docCode").value = "";
-      $("qvCode").textContent = "";
       $("appView").classList.add("hidden");
       $("authView").classList.remove("hidden");
     };
@@ -293,22 +278,17 @@
         (d.title || "").toLowerCase().includes(term) || (d.code || "").toLowerCase().includes(term)
       );
       if (!filtered.length) {
-        $("docList").innerHTML = `<div class="card" style="color:var(--muted);">No documents saved yet. Tap "New / Edit" to add one.</div>`;
+        $("docList").innerHTML = `<div class="card" style="color:var(--muted);">No documents saved yet. Tap "Code & Flash" to add one.</div>`;
         return;
       }
       $("docList").innerHTML = filtered.map((d) => `
         <div class="card">
-          <div class="doc-title">
-            ${esc(d.title || "Untitled")}
-            ${d.lang === "cpp"
-              ? '<span class="badge-raw">C++ Raw</span>'
-              : '<span class="badge-enc">AES-256 Encrypted</span>'}
-          </div>
+          <div class="doc-title">${esc(d.title || "Untitled")}</div>
           <div class="doc-meta">${esc(d.lang || "text")}</div>
           <div class="row">
             <button class="btn btn-primary" data-copy="${d.id}">Copy</button>
             <button class="btn btn-outline" data-view="${d.id}">Open</button>
-            <button class="btn btn-outline" data-edit="${d.id}">Edit</button>
+            <button class="btn btn-outline" data-edit="${d.id}">Edit / Flash</button>
             <button class="btn btn-danger" data-del="${d.id}">Delete</button>
           </div>
         </div>
@@ -330,7 +310,7 @@
         const item = allDocs.find((x) => x.id === b.dataset.edit);
         editingId = item.id;
         $("docTitle").value = item.title || "";
-        $("docLang").value = item.lang || "secret";
+        $("docLang").value = item.lang || "cpp";
         $("docCode").value = item.code || "";
         switchPage("Editor");
       });
@@ -348,48 +328,24 @@
     $("saveBtn").onclick = async () => {
       const titleVal = $("docTitle").value.trim() || "Untitled";
       const langVal = $("docLang").value;
-      const rawCodeVal = $("docCode").value;
-      if (!rawCodeVal.trim()) return toast("Write or paste some code first!");
-
-      // Keep C++ unencrypted so GitHub Actions can compile it, and block accidental raw API keys inside C++
-      if (langVal === "cpp" && SECRET_REGEX.test(rawCodeVal)) {
-        showError('C++ files stay unencrypted for compilation, so GitHub will block raw API keys. Change the dropdown above to "API Key / Secret" to save your Gemini key encrypted, or use "YOUR_GEMINI_API_KEY" inside C++ code.');
-        return;
-      }
+      const codeVal = $("docCode").value;
+      if (!codeVal.trim()) return toast("Write or paste some code first!");
 
       $("saveBtn").disabled = true;
-      $("saveBtn").textContent = langVal === "cpp" ? "Saving C++..." : "Encrypting & Saving...";
+      $("saveBtn").textContent = "Saving...";
       try {
-        const payloadCode = langVal === "cpp"
-          ? rawCodeVal
-          : await encryptText(rawCodeVal, passcode);
-
-        const res = await apiCall({
-          action: "save",
-          id: editingId,
-          title: titleVal,
-          lang: langVal,
-          code: payloadCode
-        });
-
-        const savedDoc = {
-          id: res.id,
-          title: titleVal,
-          lang: langVal,
-          code: rawCodeVal,
-          isEncrypted: langVal !== "cpp",
-          updatedAt: Date.now()
-        };
+        const res = await apiCall({ action: "save", id: editingId, title: titleVal, lang: langVal, code: codeVal });
+        const savedDoc = { id: res.id, title: titleVal, lang: langVal, code: codeVal, updatedAt: Date.now() };
         allDocs = [savedDoc, ...allDocs.filter((d) => d.id !== res.id)];
         editingId = null;
         renderList();
-        toast(langVal === "cpp" ? "Saved C++ to GitHub!" : "Encrypted & Saved to GitHub!");
+        toast("Saved to Cloud!");
         switchPage("Vault");
       } catch (e) {
         showError(e.message);
       } finally {
         $("saveBtn").disabled = false;
-        $("saveBtn").textContent = "Save to GitHub";
+        $("saveBtn").textContent = "Save to Cloud";
       }
     };
 
@@ -397,7 +353,8 @@
       editingId = null;
       $("docTitle").value = "";
       $("docCode").value = "";
-      $("compileStatus").innerHTML = "";
+      $("compileStatus").textContent = "";
+      $("flashPanel").classList.add("hidden");
     };
 
     $("qvCopyBtn").onclick = () => {
@@ -409,37 +366,52 @@
       if (!activeDoc) return;
       editingId = activeDoc.id;
       $("docTitle").value = activeDoc.title || "";
-      $("docLang").value = activeDoc.lang || "secret";
+      $("docLang").value = activeDoc.lang || "cpp";
       $("docCode").value = activeDoc.code || "";
       switchPage("Editor");
     };
 
+    // AUTO-COMPILE + AUTO-FETCH .BIN
     $("compileBtn").onclick = async () => {
       const code = $("docCode").value.trim();
       if (!code) return toast("Paste C++ code first!");
       $("compileBtn").disabled = true;
-      $("compileStatus").textContent = "Starting GitHub compiler...";
+      $("flashPanel").classList.add("hidden");
+      $("compileStatus").textContent = "1/3 Sending code to cloud compiler...";
+
       try {
-        const data = await apiCall({
+        await apiCall({
           action: "compile",
           title: $("docTitle").value.trim() || "firmware",
           code,
           board: $("boardSelect").value,
           libraries: $("libInput").value.trim()
         });
-        $("compileStatus").innerHTML = `Build started! Wait ~60s, then tap <a href="${data.actionsUrl}" target="_blank" style="color:#1d4ed8;font-weight:700;">GitHub Actions → Download .bin</a>`;
-      } catch (e) {
-        $("compileStatus").innerHTML = `<span style="color:var(--danger);">${esc(e.message)}</span>`;
-      } finally {
-        $("compileBtn").disabled = false;
-      }
-    };
 
-    function esc(s) {
-      return String(s).replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
-    }
+        // Wait 6s for GitHub to register the new run, then poll automatically
+        await new Promise((r) => setTimeout(r, 6000));
+        let runInfo = null;
+        for (let attempt = 1; attempt <= 36; attempt++) {
+          $("compileStatus").textContent = `2/3 Compiling firmware in cloud... (${attempt * 5}s)`;
+          const st = await apiCall({ action: "build_status" });
+          if (st.status === "completed") {
+            runInfo = st;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 5000));
+        }
 
-    if (passcode) unlockAndLoad(passcode);
-  </script>
-</body>
-</html>
+        if (!runInfo) throw new Error("Compilation timed out. Check GitHub Actions.");
+        if (runInfo.conclusion !== "success") {
+          $("compileStatus").innerHTML = `Build failed (syntax error). <a href="${runInfo.htmlUrl}" target="_blank" style="color:#dc2626;font-weight:700;">View Compiler Error Log</a>`;
+          return;
+        }
+
+        $("compileStatus").textContent = "3/3 Fetching compiled .bin directly into browser...";
+        const binRes = await apiCall({ action: "get_bin", runId: runInfo.runId });
+
+        const raw = atob(binRes.binBase64);
+        compiledBinBinaryString = raw;
+        compiledBinBytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) compiledBinBytes[i] = raw.charCodeAt(i);
+        compiledName = (($("docTitle").value.trim() || "firmware").replace(/[^a-zA-Z0-9_-]/g, "_")
