@@ -72,12 +72,15 @@ jobs:
             FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi"
           fi
           arduino-cli compile --fqbn "$FQBN" --output-dir ./output ./sketch
+          # Keep only main application binary (ignore bootloader/partitions for OTA & 0x10000 flash)
+          cp ./output/sketch.ino.bin ./output/app.bin 2>/dev/null || true
 
-      - name: Upload Compiled .bin / .hex Artifact
+      - name: Upload Compiled Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.filename }}-binary
+          name: firmware-bin
           path: |
+            output/app.bin
             output/*.bin
             output/*.hex
             
