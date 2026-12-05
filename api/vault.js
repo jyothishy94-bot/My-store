@@ -1,4 +1,4 @@
-const zlib = require('zlib');
+import zlib from 'zlib';
 
 function extractFileFromZip(zipBuf, targetSuffix) {
   let offset = 0;
@@ -24,7 +24,7 @@ function extractFileFromZip(zipBuf, targetSuffix) {
   return null;
 }
 
-module.exports = async function handler(req, res) {
+export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -62,7 +62,7 @@ module.exports = async function handler(req, res) {
     });
     if (!repoInfoResp.ok) {
       return res.status(repoInfoResp.status).json({
-        error: `Cannot access github.com/${owner}/${repo} (HTTP${repoInfoResp.status}). Check Vercel variables & token.`
+        error: `Cannot access github.com/${owner}/${repo} (HTTP ${repoInfoResp.status}). Check Vercel variables & token.`
       });
     }
     const repoInfo = await repoInfoResp.json();
@@ -93,19 +93,84 @@ module.exports = async function handler(req, res) {
 
     // 2. SAVE OR UPDATE DOCUMENT
     if (action === 'save') {
-      const docId = id || `doc_${Date.now()}`; const path = `vault_docs/${docId}.json`;
+      const docId = id || `doc_${Date.now()}`;
+      const path = `vault_docs/${docId}.json`;
       let sha;
       const check = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`, { headers, cache: 'no-store' } ); if (check.ok) { const existing = await check.json(); sha = existing.sha; }  const payload = { title: title \vert{}\vert{} 'Untitled', lang: lang \vert{}\vert{} 'text', code: code \vert{}\vert{} '', updatedAt: Date.now() }; const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
+        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`,
+        { headers, cache: 'no-store' }
+      );
+      if (check.ok) {
+        const existing = await check.json();
+        sha = existing.sha;
+      }
+
+      const payload = {
+        title: title || 'Untitled',
+        lang: lang || 'text',
+        code: code || '',
+        updatedAt: Date.now()
+      };
+      const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({
-          message: `Save ${payload.title}`, branch, content: Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64'), ...(sha ? { sha } : {}) }) }); if (!putResp.ok) throw new Error(await putResp.text()); return res.status(200).json({ ok: true, id: docId }); }  // 3. DELETE DOCUMENT if (action === 'delete') { const path = `vault_docs/${id}.json`;
+          message: `Save ${payload.title}`,
+          branch,
+          content: Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64'),
+          ...(sha ? { sha } : {})
+        })
+      });
+      if (!putResp.ok) throw new Error(await putResp.text());
+      return res.status(200).json({ ok: true, id: docId });
+    }
+
+    // 3. DELETE DOCUMENT
+    if (action === 'delete') {
+      const path = `vault_docs/${id}.json`;
       const check = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`, { headers, cache: 'no-store' } ); if (!check.ok) return res.status(200).json({ ok: true }); const existing = await check.json();  const delResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
+        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`,
+        { headers, cache: 'no-store' }
+      );
+      if (!check.ok) return res.status(200).json({ ok: true });
+      const existing = await check.json();
+
+      const delResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
         method: 'DELETE',
         headers,
-        body: JSON.stringify({ message: `Delete ${id}`, branch, sha: existing.sha }) }); if (!delResp.ok) throw new Error(await delResp.text()); return res.status(200).json({ ok: true }); }  // 4. TRIGGER COMPILE ON GITHUB ACTIONS if (action === 'compile') { const safeName = (title \vert{}\vert{} 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_'); const ghResp = await fetch( `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/dispatches`, { method: 'POST', headers, body: JSON.stringify({ ref: branch, inputs: { code_b64: Buffer.from(code \vert{}\vert{} '', 'utf8').toString('base64'), board: board \vert{}\vert{} 'esp32:esp32:esp32', libraries: libraries \vert{}\vert{} '', filename: safeName } }) } ); if (!ghResp.ok) throw new Error(await ghResp.text()); return res.status(200).json({ ok: true, startedAt: Date.now() }); }  // 5. CHECK LATEST BUILD STATUS if (action === 'build_status') { const runsResp = await fetch( `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
+        body: JSON.stringify({ message: `Delete ${id}`, branch, sha: existing.sha })
+      });
+      if (!delResp.ok) throw new Error(await delResp.text());
+      return res.status(200).json({ ok: true });
+    }
+
+    // 4. TRIGGER COMPILE ON GITHUB ACTIONS
+    if (action === 'compile') {
+      const safeName = (title || 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const ghResp = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/dispatches`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ref: branch,
+            inputs: {
+              code_b64: Buffer.from(code || '', 'utf8').toString('base64'),
+              board: board || 'esp32:esp32:esp32',
+              libraries: libraries || '',
+              filename: safeName
+            }
+          })
+        }
+      );
+      if (!ghResp.ok) throw new Error(await ghResp.text());
+      return res.status(200).json({ ok: true, startedAt: Date.now() });
+    }
+
+    // 5. CHECK LATEST BUILD STATUS
+    if (action === 'build_status') {
+      const runsResp = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
         { headers, cache: 'no-store' }
       );
       if (!runsResp.ok) throw new Error(await runsResp.text());
@@ -156,4 +221,4 @@ module.exports = async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-};
+}
