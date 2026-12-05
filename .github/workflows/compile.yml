@@ -176,7 +176,7 @@ jobs:
         run: |
           FQBN="$BOARD"
           if [ "$BOARD" = "esp32:esp32:esp32s3" ]; then
-            FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi"
+            FQBN="esp32:esp32:freenove_esp32_s3_wroom:CDCOnBoot=cdc,PSRAM=opi"
           fi
 
           if ! arduino-cli compile --fqbn "$FQBN" --output-dir ./output ./sketch 2> compile_err.log; then
