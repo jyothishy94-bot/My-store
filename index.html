@@ -109,7 +109,9 @@
               <option value="esp8266:esp8266:nodemcuv2">ESP8266 NodeMCU</option>
               <option value="arduino:avr:uno">Arduino Uno</option>
             </select>
-            <input id="libInput" type="text" placeholder="Optional libraries (e.g., ArduinoJson, ESP32Servo)" />
+            <div style="font-size:0.8rem; color:#1e40af; margin-bottom:10px;">
+              ✨ Libraries from <code>#include</code> are auto-detected and downloaded automatically.
+            </div>
             <button id="compileBtn" type="button" class="btn btn-primary btn-full">Compile Firmware Automatically</button>
             <div id="compileStatus" style="margin-top:8px; font-size:0.86rem; color:#1e3a8a;"></div>
           </div>
@@ -399,7 +401,7 @@
       if (!code) return toast("Paste C++ code first!");
       $("compileBtn").disabled = true;
       $("flashPanel").classList.add("hidden");
-      $("compileStatus").textContent = "1/3 Sending code to cloud compiler...";
+      $("compileStatus").textContent = "1/3 Sending code & auto-detecting libraries...";
 
       try {
         await apiCall({
@@ -407,16 +409,16 @@
           title: $("docTitle").value.trim() || "firmware",
           code,
           board: $("boardSelect").value,
-          libraries: $("libInput").value.trim()
+          libraries: ""
         });
 
         await new Promise((r) => setTimeout(r, 6000));
         let runInfo = null;
-        for (let attempt = 1; attempt <= 36; attempt++) {
-          $("compileStatus").textContent = `2/3 Compiling firmware in cloud... (${attempt * 5}s)`;
+        for (let attempt = 1; attempt <= 42; attempt++) {
+          $("compileStatus").textContent = `2/3 Installing libraries & compiling in cloud... (${attempt * 5}s)`;
           const st = await apiCall({ action: "build_status" });
           if (st.status === "completed") {
-            runInfo = st;
+          runInfo = st;
             break;
           }
           await new Promise((r) => setTimeout(r, 5000));
