@@ -44,6 +44,7 @@
     .flash-box h3 { font-size: 0.95rem; margin-bottom: 8px; color: #166534; }
     .serial-log { background: #0f172a; color: #22c55e; font-family: ui-monospace, monospace; font-size: 0.82rem; height: 260px; overflow-y: auto; padding: 12px; border-radius: 8px; white-space: pre-wrap; word-break: break-all; margin-bottom: 10px; }
     .error-banner { background: #fee2e2; color: #b91c1c; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 10px; word-break: break-word; }
+    .auth-alert { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; padding: 10px 12px; border-radius: 8px; font-size: 0.86rem; margin-top: 12px; font-weight: 600; }
     .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #dbeafe; color: #1e40af; margin-bottom: 8px; }
     #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; }
     #toast.show { opacity: 1; }
@@ -56,8 +57,8 @@
       <h1>CodeVault</h1>
       <p>Enter your secret passcode to unlock your vault, direct USB/OTA flasher &amp; Serial Monitor.</p>
       <input id="passInput" type="password" placeholder="Secret Passcode" />
-      <button id="unlockBtn" class="btn btn-primary btn-full">Unlock Vault</button>
-      <p id="authError" style="color:var(--danger); margin-top:10px; font-size:0.85rem;"></p>
+      <button id="unlockBtn" type="button" class="btn btn-primary btn-full">Unlock Vault</button>
+      <div id="authError" class="auth-alert hidden"></div>
     </div>
   </section>
 
@@ -65,28 +66,26 @@
     <header>
       <span class="brand">CodeVault</span>
       <div class="row">
-        <button id="refreshBtn" class="btn btn-outline" style="padding:6px 10px;">Sync</button>
-        <button id="lockBtn" class="btn btn-outline" style="padding:6px 10px;">Lock</button>
+        <button id="refreshBtn" type="button" class="btn btn-outline" style="padding:6px 10px;">Sync</button>
+        <button id="lockBtn" type="button" class="btn btn-outline" style="padding:6px 10px;">Lock</button>
       </div>
     </header>
 
     <nav class="nav">
-      <button id="tabVault" class="active">Vault</button>
-      <button id="tabEditor">Code &amp; Flash</button>
-      <button id="tabSerial">Serial Monitor</button>
-      <button id="tabQuick">View</button>
+      <button id="tabVault" type="button" class="active">Vault</button>
+      <button id="tabEditor" type="button">Code &amp; Flash</button>
+      <button id="tabSerial" type="button">Serial Monitor</button>
+      <button id="tabQuick" type="button">View</button>
     </nav>
 
     <main>
       <div id="globalError" class="error-banner hidden"></div>
 
-      <!-- TAB 1: VAULT -->
       <div id="pageVault">
         <input id="searchInput" type="search" placeholder="Search saved code or notes..." />
         <div id="docList"><div class="card" style="color:var(--muted);">Loading from GitHub...</div></div>
       </div>
 
-      <!-- TAB 2: EDITOR + AUTO COMPILER + WIRED/OTA FLASHER -->
       <div id="pageEditor" class="hidden">
         <div class="card">
           <input id="docTitle" type="text" placeholder="File title (e.g., SmartCare_ESP32S3.ino)" />
@@ -98,11 +97,10 @@
           </select>
           <textarea id="docCode" placeholder="Paste or write your code here..."></textarea>
           <div class="row">
-            <button id="saveBtn" class="btn btn-primary">Save to Cloud</button>
-            <button id="clearBtn" class="btn btn-outline">New Blank</button>
+            <button id="saveBtn" type="button" class="btn btn-primary">Save to Cloud</button>
+            <button id="clearBtn" type="button" class="btn btn-outline">New Blank</button>
           </div>
 
-          <!-- STEP A: COMPILE -->
           <div class="panel-box">
             <h3>1. Auto Cloud Compiler (Zero-Click .bin Fetch)</h3>
             <select id="boardSelect">
@@ -112,18 +110,17 @@
               <option value="arduino:avr:uno">Arduino Uno</option>
             </select>
             <input id="libInput" type="text" placeholder="Optional libraries (e.g., ArduinoJson, ESP32Servo)" />
-            <button id="compileBtn" class="btn btn-primary btn-full">Compile Firmware Automatically</button>
+            <button id="compileBtn" type="button" class="btn btn-primary btn-full">Compile Firmware Automatically</button>
             <div id="compileStatus" style="margin-top:8px; font-size:0.86rem; color:#1e3a8a;"></div>
           </div>
 
-          <!-- STEP B: DIRECT UPLOAD (WIRED USB + WIFI OTA) -->
           <div id="flashPanel" class="flash-box hidden">
             <h3>2. Direct ESP Upload (Ready!)</h3>
             <div id="binBadge" class="badge">Firmware loaded in memory</div>
 
             <div class="row" style="margin-bottom:10px;">
-              <button id="usbFlashBtn" class="btn btn-success" style="flex:1;">⚡ Flash via USB-OTG</button>
-              <button id="dlBinBtn" class="btn btn-outline">⬇ Save .bin</button>
+              <button id="usbFlashBtn" type="button" class="btn btn-success" style="flex:1;">⚡ Flash via USB-OTG</button>
+              <button id="dlBinBtn" type="button" class="btn btn-outline">⬇ Save .bin</button>
             </div>
 
             <div style="border-top:1px solid #bbf7d0; padding-top:10px; margin-top:6px;">
@@ -132,9 +129,9 @@
               </label>
               <div class="row">
                 <input id="otaIpInput" type="text" placeholder="ESP32 IP (e.g., 192.168.1.45)" style="flex:1; margin-bottom:0;" />
-                <button id="otaFlashBtn" class="btn btn-dark">Upload OTA</button>
+                <button id="otaFlashBtn" type="button" class="btn btn-dark">Upload OTA</button>
               </div>
-              <button id="copyOtaSnippetBtn" class="btn btn-outline" style="margin-top:8px; font-size:0.78rem; padding:6px 10px;">
+              <button id="copyOtaSnippetBtn" type="button" class="btn btn-outline" style="margin-top:8px; font-size:0.78rem; padding:6px 10px;">
                 Copy ESP32 OTA Receiver Code (Add once to your sketch)
               </button>
             </div>
@@ -144,32 +141,30 @@
         </div>
       </div>
 
-      <!-- TAB 3: LIVE SERIAL MONITOR -->
       <div id="pageSerial" class="hidden">
         <div class="card">
           <div class="doc-title">USB-OTG Serial Monitor (115200 Baud)</div>
           <div class="doc-meta">Reads native USB CDC output directly from your ESP32-S3 OTG port.</div>
           <div class="row" style="margin-bottom:10px;">
-            <button id="serialConnectBtn" class="btn btn-success">Connect USB Serial</button>
-            <button id="serialDisconnectBtn" class="btn btn-danger hidden">Disconnect</button>
-            <button id="serialClearBtn" class="btn btn-outline">Clear</button>
+            <button id="serialConnectBtn" type="button" class="btn btn-success">Connect USB Serial</button>
+            <button id="serialDisconnectBtn" type="button" class="btn btn-danger hidden">Disconnect</button>
+            <button id="serialClearBtn" type="button" class="btn btn-outline">Clear</button>
           </div>
           <div id="serialOutput" class="serial-log">Waiting for USB serial connection...\n</div>
           <div class="row">
             <input id="serialInput" type="text" placeholder="Send command to ESP32..." style="flex:1; margin-bottom:0;" />
-            <button id="serialSendBtn" class="btn btn-primary">Send</button>
+            <button id="serialSendBtn" type="button" class="btn btn-primary">Send</button>
           </div>
         </div>
       </div>
 
-      <!-- TAB 4: QUICK VIEW -->
       <div id="pageQuick" class="hidden">
         <div class="card">
           <div class="doc-title" id="qvTitle">No document selected</div>
           <div class="doc-meta" id="qvMeta">Open any document from the Vault.</div>
           <div class="row" style="margin-bottom:12px;">
-            <button id="qvCopyBtn" class="btn btn-primary">Copy Code</button>
-            <button id="qvEditBtn" class="btn btn-outline">Edit</button>
+            <button id="qvCopyBtn" type="button" class="btn btn-primary">Copy Code</button>
+            <button id="qvEditBtn" type="button" class="btn btn-outline">Edit</button>
           </div>
           <pre id="qvCode"></pre>
         </div>
@@ -179,9 +174,7 @@
 
   <div id="toast"></div>
 
-  <script type="module">
-    import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.4.3/bundle.js";
-
+  <script>
     let passcode = localStorage.getItem("cv_pass") || "";
     let allDocs = [];
     let editingId = null;
@@ -190,7 +183,6 @@
     let compiledBinBinaryString = "";
     let compiledName = "firmware.bin";
 
-    // Serial Monitor State
     let serialPort = null;
     let serialReader = null;
     let serialKeepReading = false;
@@ -208,6 +200,12 @@
       el.textContent = "Error: " + msg;
       el.classList.remove("hidden");
     };
+    const showAuthError = (msg) => {
+      const el = $("authError");
+      if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
+      el.textContent = msg;
+      el.classList.remove("hidden");
+    };
 
     async function apiCall(payload) {
       showError("");
@@ -218,8 +216,16 @@
       });
       const text = await resp.text();
       let data;
-      try { data = JSON.parse(text); } catch { throw new Error("Server error: " + text.slice(0, 120)); }
-      if (!resp.ok) throw new Error(data.error || "Request failed");
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error("Server error (HTTP " + resp.status + "): " + text.slice(0, 120));
+      }
+      if (!resp.ok) {
+        const err = new Error(data.error || "Request failed");
+        err.status = resp.status;
+        throw err;
+      }
       return data;
     }
 
@@ -235,8 +241,16 @@
     $("tabQuick").onclick = () => switchPage("Quick");
 
     async function unlockAndLoad(codeInput) {
+      showAuthError("");
+      if (!codeInput) {
+        showAuthError("Please enter your password first.");
+        return;
+      }
+
       passcode = codeInput;
-      $("authError").textContent = "";
+      $("unlockBtn").disabled = true;
+      $("unlockBtn").textContent = "Checking password...";
+
       try {
         const data = await apiCall({ action: "list" });
         localStorage.setItem("cv_pass", passcode);
@@ -245,27 +259,36 @@
         $("appView").classList.remove("hidden");
         renderList();
       } catch (e) {
-        if (e.message.includes("Wrong passcode")) {
-          localStorage.removeItem("cv_pass");
+        localStorage.removeItem("cv_pass");
+        if (e.status === 401 || e.message.toLowerCase().includes("password") || e.message.toLowerCase().includes("passcode")) {
           $("authView").classList.remove("hidden");
           $("appView").classList.add("hidden");
-          $("authError").textContent = e.message;
+          showAuthError("Wrong password! Please check and try again.");
+        } else if ($("appView").classList.contains("hidden")) {
+          showAuthError(e.message);
         } else {
-          $("authView").classList.add("hidden");
-          $("appView").classList.remove("hidden");
           showError(e.message);
         }
+      } finally {
+        $("unlockBtn").disabled = false;
+        $("unlockBtn").textContent = "Unlock Vault";
       }
     }
 
     $("unlockBtn").onclick = () => unlockAndLoad($("passInput").value.trim());
+    $("passInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") unlockAndLoad($("passInput").value.trim());
+    });
+
     $("lockBtn").onclick = () => {
       localStorage.removeItem("cv_pass");
       passcode = "";
       $("passInput").value = "";
+      showAuthError("");
       $("appView").classList.add("hidden");
       $("authView").classList.remove("hidden");
     };
+
     $("refreshBtn").onclick = async () => {
       toast("Syncing...");
       await unlockAndLoad(passcode);
@@ -286,10 +309,10 @@
           <div class="doc-title">${esc(d.title || "Untitled")}</div>
           <div class="doc-meta">${esc(d.lang || "text")}</div>
           <div class="row">
-            <button class="btn btn-primary" data-copy="${d.id}">Copy</button>
-            <button class="btn btn-outline" data-view="${d.id}">Open</button>
-            <button class="btn btn-outline" data-edit="${d.id}">Edit / Flash</button>
-            <button class="btn btn-danger" data-del="${d.id}">Delete</button>
+            <button type="button" class="btn btn-primary" data-copy="${d.id}">Copy</button>
+            <button type="button" class="btn btn-outline" data-view="${d.id}">Open</button>
+            <button type="button" class="btn btn-outline" data-edit="${d.id}">Edit / Flash</button>
+            <button type="button" class="btn btn-danger" data-del="${d.id}">Delete</button>
           </div>
         </div>
       `).join("");
@@ -371,7 +394,6 @@
       switchPage("Editor");
     };
 
-    // AUTO-COMPILE + AUTO-FETCH .BIN
     $("compileBtn").onclick = async () => {
       const code = $("docCode").value.trim();
       if (!code) return toast("Paste C++ code first!");
@@ -388,7 +410,6 @@
           libraries: $("libInput").value.trim()
         });
 
-        // Wait 6s for GitHub to register the new run, then poll automatically
         await new Promise((r) => setTimeout(r, 6000));
         let runInfo = null;
         for (let attempt = 1; attempt <= 36; attempt++) {
@@ -414,4 +435,202 @@
         compiledBinBinaryString = raw;
         compiledBinBytes = new Uint8Array(raw.length);
         for (let i = 0; i < raw.length; i++) compiledBinBytes[i] = raw.charCodeAt(i);
-        compiledName = (($("docTitle").value.trim() || "firmware").replace(/[^a-zA-Z0-9_-]/g, "_")
+        compiledName = (($("docTitle").value.trim() || "firmware").replace(/[^a-zA-Z0-9_-]/g, "_")) + ".bin";
+
+        $("compileStatus").textContent = "✅ Compiled & loaded automatically! Choose USB or Wi-Fi OTA below.";
+        $("binBadge").textContent = `${compiledName} (${(binRes.size / 1024).toFixed(1)} KB) Ready`;
+        $("flashPanel").classList.remove("hidden");
+        toast("Firmware Ready!");
+      } catch (e) {
+        $("compileStatus").innerHTML = `<span style="color:var(--danger);">${esc(e.message)}</span>`;
+      } finally {
+        $("compileBtn").disabled = false;
+      }
+    };
+
+    $("dlBinBtn").onclick = () => {
+      if (!compiledBinBytes) return;
+      const blob = new Blob([compiledBinBytes], { type: "application/octet-stream" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = compiledName;
+      a.click();
+    };
+
+    $("usbFlashBtn").onclick = async () => {
+      if (!compiledBinBinaryString) return toast("Compile firmware first!");
+      if (!("serial" in navigator)) {
+        $("flashLog").textContent = "⚠️ Your mobile browser does not allow direct Web Serial USB access. Use 'Save .bin' or 'Upload OTA' instead, or open this page in desktop Chrome/Edge.";
+        return;
+      }
+
+      if (serialPort) await disconnectSerial();
+
+      $("usbFlashBtn").disabled = true;
+      $("flashLog").textContent = "Loading USB flasher & requesting port...\n";
+      try {
+        const { ESPLoader, Transport } = await import("https://unpkg.com/esptool-js@0.4.3/bundle.js");
+        const device = await navigator.serial.requestPort();
+        const transport = new Transport(device, true);
+        const loader = new ESPLoader({
+          transport,
+          baudrate: 460800,
+          terminal: {
+            clean() {},
+            writeLine(data) { $("flashLog").textContent += data + "\n"; },
+            write(data) { $("flashLog").textContent += data; }
+          }
+        });
+
+        $("flashLog").textContent += "Connecting to ESP bootloader (hold BOOT if needed)...\n";
+        await loader.main();
+        $("flashLog").textContent += "Flashing app.bin to 0x10000...\n";
+
+        await loader.writeFlash({
+          fileArray: [{ data: compiledBinBinaryString, address: 0x10000 }],
+          flashSize: "keep",
+          flashMode: "keep",
+          flashFreq: "keep",
+          eraseAll: false,
+          compress: true,
+          reportProgress: (fileIndex, written, total) => {
+            const pct = Math.round((written / total) * 100);
+            $("flashLog").textContent = `Flashing USB-OTG: ${pct}% (${written}/${total} bytes)`;
+          }
+        });
+
+        await transport.setDTR(false);
+        await transport.setRTS(true);
+        await new Promise((r) => setTimeout(r, 100));
+        await transport.setRTS(false);
+        await transport.disconnect();
+
+        $("flashLog").textContent = "✅ USB Flash Complete! Press RST on board if needed, or open Serial Monitor tab.";
+        toast("USB Flash Complete!");
+      } catch (e) {
+        $("flashLog").textContent += "\n❌ USB Flash Error: " + e.message;
+      } finally {
+        $("usbFlashBtn").disabled = false;
+      }
+    };
+
+    $("otaFlashBtn").onclick = async () => {
+      if (!compiledBinBytes) return toast("Compile firmware first!");
+      const ip = $("otaIpInput").value.trim();
+      if (!ip) return toast("Enter your ESP32's Wi-Fi IP address!");
+
+      $("otaFlashBtn").disabled = true;
+      $("flashLog").textContent = `Sending ${compiledName} over Wi-Fi to http://${ip}/update ...`;
+      try {
+        const formData = new FormData();
+        formData.append("update", new Blob([compiledBinBytes], { type: "application/octet-stream" }), compiledName);
+
+        const resp = await fetch(`http://${ip}/update`, {
+          method: "POST",
+          body: formData
+        });
+        if (!resp.ok) throw new Error("ESP32 rejected OTA (" + resp.status + ")");
+        $("flashLog").textContent = `✅ OTA Upload Complete! ESP32 (${ip}) is rebooting with new firmware.`;
+        toast("OTA Upload Complete!");
+      } catch (e) {
+        $("flashLog").textContent = `❌ OTA Failed: ${e.message}\nNote: Ensure your ESP32 sketch includes the WebOTA receiver snippet (tap 'Copy ESP32 OTA Receiver Code' above) and allow Insecure Content for this site if your browser blocks HTTP local IPs.`;
+      } finally {
+        $("otaFlashBtn").disabled = false;
+      }
+    };
+
+    $("copyOtaSnippetBtn").onclick = () => {
+      const otaCode = `#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
+
+WebServer otaServer(80);
+
+void setupWebOTA(const char* ssid, const char* pass) {
+  WiFi.begin(ssid, pass);
+  while (WiFi.status() != WL_CONNECTED) delay(300);
+  Serial.print("OTA Ready IP: ");
+  Serial.println(WiFi.localIP());
+
+  otaServer.on("/update", HTTP_OPTIONS, []() {
+    otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+    otaServer.send(204);
+  });
+  otaServer.on("/update", HTTP_POST, []() {
+    otaServer.sendHeader("Access-Control-Allow-Origin", "*");
+    otaServer.send(200, "text/plain", Update.hasError() ? "FAIL" : "OK");
+    delay(300);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& upload = otaServer.upload();
+    if (upload.status == UPLOAD_FILE_START) Update.begin(UPDATE_SIZE_UNKNOWN);
+    else if (upload.status == UPLOAD_FILE_WRITE) Update.write(upload.buf, upload.currentSize);
+    else if (upload.status == UPLOAD_FILE_END) Update.end(true);
+  });
+  otaServer.begin();
+}
+// Call setupWebOTA("SSID", "PASS") in setup() and otaServer.handleClient() in loop()`;
+      navigator.clipboard.writeText(otaCode);
+      toast("OTA Receiver Snippet Copied!");
+    };
+
+    async function disconnectSerial() {
+      serialKeepReading = false;
+      try { if (serialReader) await serialReader.cancel(); } catch {}
+      try { if (serialPort) await serialPort.close(); } catch {}
+      serialPort = null;
+      serialReader = null;
+      $("serialConnectBtn").classList.remove("hidden");
+      $("serialDisconnectBtn").classList.add("hidden");
+    }
+
+    $("serialConnectBtn").onclick = async () => {
+      if (!("serial" in navigator)) {
+        $("serialOutput").textContent += "❌ Web Serial is not supported in this mobile browser. Open in desktop Chrome/Edge to use USB-OTG Serial Monitor.\n";
+        return;
+      }
+      try {
+        serialPort = await navigator.serial.requestPort();
+        await serialPort.open({ baudRate: 115200 });
+        $("serialConnectBtn").classList.add("hidden");
+        $("serialDisconnectBtn").classList.remove("hidden");
+        $("serialOutput").textContent = "✅ Connected at 115200 baud (USB-OTG)\n----------------------------------------\n";
+
+        serialKeepReading = true;
+        const decoder = new TextDecoderStream();
+        serialPort.readable.pipeTo(decoder.writable);
+        serialReader = decoder.readable.getReader();
+
+        while (serialKeepReading) {
+          const { value, done } = await serialReader.read();
+          if (done) break;
+          if (value) {
+            const box = $("serialOutput");
+            box.textContent += value;
+            box.scrollTop = box.scrollHeight;
+          }
+        }
+      } catch (e) {
+        $("serialOutput").textContent += "\n⚠️ Serial Error: " + e.message + "\n";
+      }
+    };
+
+    $("serialDisconnectBtn").onclick = disconnectSerial;
+    $("serialClearBtn").onclick = () => { $("serialOutput").textContent = ""; };
+    $("serialSendBtn").onclick = async () => {
+      if (!serialPort || !serialPort.writable) return toast("Connect serial first!");
+      const msg = $("serialInput").value + "\n";
+      const writer = serialPort.writable.getWriter();
+      await writer.write(new TextEncoder().encode(msg));
+      writer.releaseLock();
+      $("serialInput").value = "";
+    };
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    if (passcode) unlockAndLoad(passcode);
+  </script>
+</body>
+</html>
