@@ -42,12 +42,16 @@ jobs:
           BOARD: ${{ inputs.board }}
         run: |
           arduino-cli config init --overwrite
-          arduino-cli config set board_manager.additional_urls \
-            https://espressif.github.io/arduino-esp32/package_esp32_index.json \
-            https://arduino.esp8266.com/stable/package_esp8266_index.json
-          arduino-cli core update-index || true
-          arduino-cli lib update-index || true
           CORE=$(echo "$BOARD" | cut -d':' -f1,2)
+          if [ "$CORE" = "esp32:esp32" ]; then
+            arduino-cli config set board_manager.additional_urls \
+              https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          elif [ "$CORE" = "esp8266:esp8266" ]; then
+            arduino-cli config set board_manager.additional_urls \
+              https://arduino.esp8266.com/stable/package_esp8266_index.json
+          fi
+          arduino-cli core update-index
+          arduino-cli lib update-index
           arduino-cli core install "$CORE"
 
       - name: Auto-Detect & Install Libraries from #include
@@ -176,7 +180,7 @@ jobs:
         run: |
           FQBN="$BOARD"
           if [ "$BOARD" = "esp32:esp32:esp32s3" ]; then
-            FQBN="esp32:esp32:freenove_esp32_s3_wroom:CDCOnBoot=cdc,PSRAM=opi"
+            FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi"
           fi
 
           if ! arduino-cli compile --fqbn "$FQBN" --output-dir ./output ./sketch 2> compile_err.log; then
