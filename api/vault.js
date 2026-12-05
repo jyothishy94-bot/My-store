@@ -1,10 +1,10 @@
-import zlib from 'node:zlib';
+const zlib = require('zlib');
 
 function extractFileFromZip(zipBuf, targetSuffix) {
   let offset = 0;
   while (offset + 30 <= zipBuf.length) {
     const sig = zipBuf.readUInt32LE(offset);
-    if (sig !== 0x04034b50) break; // Local file header signature
+    if (sig !== 0x04034b50) break;
     const method = zipBuf.readUInt16LE(offset + 8);
     const compSize = zipBuf.readUInt32LE(offset + 18);
     const nameLen = zipBuf.readUInt16LE(offset + 26);
@@ -24,12 +24,20 @@ function extractFileFromZip(zipBuf, targetSuffix) {
   return null;
 }
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+module.exports = async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
 
   const { passcode, action, id, title, lang, code, board, libraries, runId } = req.body || {};
-  if (!passcode || passcode !== process.env.VAULT_PASSCODE) {
-    return res.status(401).json({ error: 'Wrong passcode.' });
+  const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
+
+  if (!expectedPass) {
+    return res.status(500).json({ error: 'VAULT_PASSCODE is not set in Vercel Environment Variables.' });
+  }
+
+  if (!passcode || String(passcode).trim() !== expectedPass) {
+    return res.status(401).json({ error: 'Wrong password! Please check and try again.' });
   }
 
   const owner = (process.env.GITHUB_OWNER || '').trim();
@@ -48,10 +56,13 @@ export default async function handler(req, res) {
   };
 
   try {
-    const repoInfoResp = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers, cache: 'no-store' });
+    const repoInfoResp = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+      headers,
+      cache: 'no-store'
+    });
     if (!repoInfoResp.ok) {
       return res.status(repoInfoResp.status).json({
-        error: `Cannot access github.com/${owner}/${repo} (${repoInfoResp.status}).`
+        error: `Cannot access github.com/${owner}/${repo} (HTTP${repoInfoResp.status}). Check Vercel variables & token.`
       });
     }
     const repoInfo = await repoInfoResp.json();
@@ -82,79 +93,19 @@ export default async function handler(req, res) {
 
     // 2. SAVE OR UPDATE DOCUMENT
     if (action === 'save') {
-      const docId = id || `doc_${Date.now()}`;
-      const path = `vault_docs/${docId}.json`;
+      const docId = id || `doc_${Date.now()}`; const path = `vault_docs/${docId}.json`;
       let sha;
       const check = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`,
-        { headers, cache: 'no-store' }
-      );
-      if (check.ok) {
-        const existing = await check.json();
-        sha = existing.sha;
-      }
-
-      const payload = { title: title || 'Untitled', lang: lang || 'text', code: code || '', updatedAt: Date.now() };
-      const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
+        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`, { headers, cache: 'no-store' } ); if (check.ok) { const existing = await check.json(); sha = existing.sha; }  const payload = { title: title \vert{}\vert{} 'Untitled', lang: lang \vert{}\vert{} 'text', code: code \vert{}\vert{} '', updatedAt: Date.now() }; const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({
-          message: `Save ${payload.title}`,
-          branch,
-          content: Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64'),
-          ...(sha ? { sha } : {})
-        })
-      });
-      if (!putResp.ok) throw new Error(await putResp.text());
-      return res.status(200).json({ ok: true, id: docId });
-    }
-
-    // 3. DELETE DOCUMENT
-    if (action === 'delete') {
-      const path = `vault_docs/${id}.json`;
+          message: `Save ${payload.title}`, branch, content: Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64'), ...(sha ? { sha } : {}) }) }); if (!putResp.ok) throw new Error(await putResp.text()); return res.status(200).json({ ok: true, id: docId }); }  // 3. DELETE DOCUMENT if (action === 'delete') { const path = `vault_docs/${id}.json`;
       const check = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`,
-        { headers, cache: 'no-store' }
-      );
-      if (!check.ok) return res.status(200).json({ ok: true });
-      const existing = await check.json();
-
-      const delResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
+        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`, { headers, cache: 'no-store' } ); if (!check.ok) return res.status(200).json({ ok: true }); const existing = await check.json();  const delResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
         method: 'DELETE',
         headers,
-        body: JSON.stringify({ message: `Delete ${id}`, branch, sha: existing.sha })
-      });
-      if (!delResp.ok) throw new Error(await delResp.text());
-      return res.status(200).json({ ok: true });
-    }
-
-    // 4. TRIGGER COMPILE ON GITHUB ACTIONS
-    if (action === 'compile') {
-      const safeName = (title || 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_');
-      const ghResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/dispatches`,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            ref: branch,
-            inputs: {
-              code_b64: Buffer.from(code || '', 'utf8').toString('base64'),
-              board: board || 'esp32:esp32:esp32',
-              libraries: libraries || '',
-              filename: safeName
-            }
-          })
-        }
-      );
-      if (!ghResp.ok) throw new Error(await ghResp.text());
-      return res.status(200).json({ ok: true, startedAt: Date.now() });
-    }
-
-    // 5. CHECK LATEST BUILD STATUS
-    if (action === 'build_status') {
-      const runsResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
+        body: JSON.stringify({ message: `Delete ${id}`, branch, sha: existing.sha }) }); if (!delResp.ok) throw new Error(await delResp.text()); return res.status(200).json({ ok: true }); }  // 4. TRIGGER COMPILE ON GITHUB ACTIONS if (action === 'compile') { const safeName = (title \vert{}\vert{} 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_'); const ghResp = await fetch( `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/dispatches`, { method: 'POST', headers, body: JSON.stringify({ ref: branch, inputs: { code_b64: Buffer.from(code \vert{}\vert{} '', 'utf8').toString('base64'), board: board \vert{}\vert{} 'esp32:esp32:esp32', libraries: libraries \vert{}\vert{} '', filename: safeName } }) } ); if (!ghResp.ok) throw new Error(await ghResp.text()); return res.status(200).json({ ok: true, startedAt: Date.now() }); }  // 5. CHECK LATEST BUILD STATUS if (action === 'build_status') { const runsResp = await fetch( `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
         { headers, cache: 'no-store' }
       );
       if (!runsResp.ok) throw new Error(await runsResp.text());
@@ -178,14 +129,21 @@ export default async function handler(req, res) {
       if (!artResp.ok) throw new Error(await artResp.text());
       const artData = await artResp.json();
       const artifact = (artData.artifacts || [])[0];
-      if (!artifact) return res.status(404).json({ error: 'No compiled binary artifact found (check code for C++ syntax errors).' });
+      if (!artifact) {
+        return res.status(404).json({ error: 'No compiled binary artifact found (check code for C++ syntax errors).' });
+      }
 
       const zipResp = await fetch(artifact.archive_download_url, { headers });
       if (!zipResp.ok) throw new Error('Failed to download artifact zip');
       const zipBuffer = Buffer.from(await zipResp.arrayBuffer());
 
-      const binFile = extractFileFromZip(zipBuffer, 'app.bin') || extractFileFromZip(zipBuffer, '.bin') || extractFileFromZip(zipBuffer, '.hex');
-      if (!binFile) return res.status(404).json({ error: 'Binary file not found inside archive.' });
+      const binFile =
+        extractFileFromZip(zipBuffer, 'app.bin') ||
+        extractFileFromZip(zipBuffer, '.bin') ||
+        extractFileFromZip(zipBuffer, '.hex');
+      if (!binFile) {
+        return res.status(404).json({ error: 'Binary file not found inside archive.' });
+      }
 
       return res.status(200).json({
         ok: true,
@@ -198,4 +156,4 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-}
+};
