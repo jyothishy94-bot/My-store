@@ -42,11 +42,11 @@ jobs:
           BOARD: ${{ inputs.board }}
         run: |
           arduino-cli config init --overwrite
-          arduino-cli config add board_manager.additional_urls \
-            https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json \
+          arduino-cli config set board_manager.additional_urls \
+            https://espressif.github.io/arduino-esp32/package_esp32_index.json \
             https://arduino.esp8266.com/stable/package_esp8266_index.json
-          arduino-cli core update-index
-          arduino-cli lib update-index
+          arduino-cli core update-index || true
+          arduino-cli lib update-index || true
           CORE=$(echo "$BOARD" | cut -d':' -f1,2)
           arduino-cli core install "$CORE"
 
@@ -60,10 +60,8 @@ jobs:
           with open("sketch/sketch.ino", "r", encoding="utf-8", errors="ignore") as f:
               code = f.read()
 
-          # Find all #include <Something.h>
           headers = re.findall(r'^\s*#\s*include\s*<([^>]+)>', code, re.MULTILINE)
 
-          # Built-in C/C++ and ESP32/ESP8266/AVR core headers that should NOT be searched on Library Manager
           builtin_prefixes = (
               "esp_", "driver/", "soc/", "freertos/", "lwip/", "mbedtls/",
               "nvs", "rom/", "hal/", "sys/", "arpa/", "netinet/"
@@ -82,7 +80,6 @@ jobs:
               "driver/i2s.h", "i2s.h"
           }
 
-          # Common header-to-library aliases where header filename differs from registry name
           alias_map = {
               "adafruit_gfx.h": "Adafruit GFX Library",
               "adafruit_ssd1306.h": "Adafruit SSD1306",
@@ -115,7 +112,6 @@ jobs:
 
           to_install = []
 
-          # Include any manual libraries if passed
           extra = os.environ.get("EXTRA_LIBS", "").strip()
           if extra:
               for item in extra.split(","):
@@ -147,7 +143,6 @@ jobs:
                       data = json.loads(res.stdout)
                       libs = data.get("libraries", [])
                       if libs:
-                          # Prefer exact name match (ignoring underscores/spaces), else top result
                           norm_stem = stem.lower().replace("_", " ").replace("-", " ")
                           chosen = None
                           for lib in libs:
@@ -162,7 +157,6 @@ jobs:
                   except Exception as e:
                       print(f"Search parse error for {stem}: {e}")
 
-          # Deduplicate while preserving order
           seen = set()
           unique_libs = []
           for lib in to_install:
