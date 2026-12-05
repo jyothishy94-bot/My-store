@@ -13,7 +13,7 @@ on:
         default: 'esp32:esp32:esp32'
         type: string
       libraries:
-        description: 'Comma-separated Arduino libraries (optional)'
+        description: 'Optional extra libraries (auto-detected automatically)'
         required: false
         default: ''
         type: string
@@ -46,24 +46,137 @@ jobs:
             https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json \
             https://arduino.esp8266.com/stable/package_esp8266_index.json
           arduino-cli core update-index
+          arduino-cli lib update-index
           CORE=$(echo "$BOARD" | cut -d':' -f1,2)
           arduino-cli core install "$CORE"
 
-      - name: Install Optional Libraries
+      - name: Auto-Detect & Install Libraries from #include
         env:
-          LIBS: ${{ inputs.libraries }}
+          EXTRA_LIBS: ${{ inputs.libraries }}
         run: |
-          if [ -n "$LIBS" ]; then
-            IFS=',' read -ra ADDR <<< "$LIBS"
-            for lib in "${ADDR[@]}"; do
-              trimmed=$(echo "$lib" | xargs)
-              if [ -n "$trimmed" ]; then
-                arduino-cli lib install "$trimmed"
-              fi
-            done
-          fi
+          python3 - <<'EOF'
+          import os, re, subprocess, json
 
-      - name: Compile to Binary
+          with open("sketch/sketch.ino", "r", encoding="utf-8", errors="ignore") as f:
+              code = f.read()
+
+          # Find all #include <Something.h>
+          headers = re.findall(r'^\s*#\s*include\s*<([^>]+)>', code, re.MULTILINE)
+
+          # Built-in C/C++ and ESP32/ESP8266/AVR core headers that should NOT be searched on Library Manager
+          builtin_prefixes = (
+              "esp_", "driver/", "soc/", "freertos/", "lwip/", "mbedtls/",
+              "nvs", "rom/", "hal/", "sys/", "arpa/", "netinet/"
+          )
+          builtin_exact = {
+              "arduino.h", "stdio.h", "stdlib.h", "stdint.h", "stdbool.h", "stddef.h",
+              "string.h", "math.h", "time.h", "ctype.h", "limits.h", "float.h",
+              "vector", "string", "map", "set", "algorithm", "functional", "memory",
+              "wifi.h", "wificlient.h", "wificlientsecure.h", "wifiudp.h", "wifimulti.h",
+              "esp8266wifi.h", "esp8266webserver.h", "esp8266httpclient.h",
+              "webserver.h", "httpclient.h", "update.h", "arduino_ota.h", "arduinoota.h",
+              "esp_now.h", "esp_wifi.h", "esp_camera.h", "img_converters.h", "fb_gfx.h",
+              "wire.h", "spi.h", "fs.h", "spiffs.h", "littlefs.h", "sd.h", "sd_mmc.h",
+              "eeprom.h", "preferences.h", "ticker.h", "dnsserver.h", "espmdns.h",
+              "bledevice.h", "bleserver.h", "bleutils.h", "ble2902.h", "bluetoothserial.h",
+              "driver/i2s.h", "i2s.h"
+          }
+
+          # Common header-to-library aliases where header filename differs from registry name
+          alias_map = {
+              "adafruit_gfx.h": "Adafruit GFX Library",
+              "adafruit_ssd1306.h": "Adafruit SSD1306",
+              "adafruit_st7735.h": "Adafruit ST7735 and ST7789 Library",
+              "adafruit_st7789.h": "Adafruit ST7735 and ST7789 Library",
+              "adafruit_neopixel.h": "Adafruit NeoPixel",
+              "adafruit_sensor.h": "Adafruit Unified Sensor",
+              "adafruit_mpu6050.h": "Adafruit MPU6050",
+              "adafruit_bme280.h": "Adafruit BME280 Library",
+              "dht.h": "DHT sensor library",
+              "liquidcrystal_i2c.h": "LiquidCrystal I2C",
+              "esp32servo.h": "ESP32Servo",
+              "arduinojson.h": "ArduinoJson",
+              "pubsubclient.h": "PubSubClient",
+              "tft_espi.h": "TFT_eSPI",
+              "fastled.h": "FastLED",
+              "accelstepper.h": "AccelStepper",
+              "newping.h": "NewPing",
+              "onewire.h": "OneWire",
+              "dallastemperature.h": "DallasTemperature",
+              "mfrc522.h": "MFRC522",
+              "rtclib.h": "RTClib",
+              "irremote.h": "IRremote",
+              "tinygps++.h": "TinyGPSPlus",
+              "tinygpsplus.h": "TinyGPSPlus",
+              "blynk.h": "Blynk",
+              "blynksimpleesp32.h": "Blynk",
+              "blynksimpleesp8266.h": "Blynk"
+          }
+
+          to_install = []
+
+          # Include any manual libraries if passed
+          extra = os.environ.get("EXTRA_LIBS", "").strip()
+          if extra:
+              for item in extra.split(","):
+                  if item.strip():
+                      to_install.append(item.strip())
+
+          for raw_h in headers:
+              h_base = os.path.basename(raw_h).strip()
+              h_lower = raw_h.strip().lower()
+              base_lower = h_base.lower()
+
+              if base_lower in builtin_exact or h_lower in builtin_exact:
+                  continue
+              if any(h_lower.startswith(p) for p in builtin_prefixes):
+                  continue
+
+              if base_lower in alias_map:
+                  to_install.append(alias_map[base_lower])
+                  continue
+
+              stem = os.path.splitext(h_base)[0]
+              print(f"Searching registry for header: {h_base} (query: {stem})")
+              res = subprocess.run(
+                  ["arduino-cli", "lib", "search", "--names", "--format", "json", stem],
+                  capture_output=True, text=True
+              )
+              if res.returncode == 0 and res.stdout.strip():
+                  try:
+                      data = json.loads(res.stdout)
+                      libs = data.get("libraries", [])
+                      if libs:
+                          # Prefer exact name match (ignoring underscores/spaces), else top result
+                          norm_stem = stem.lower().replace("_", " ").replace("-", " ")
+                          chosen = None
+                          for lib in libs:
+                              lname = lib.get("name", "")
+                              if lname.lower().replace("_", " ").replace("-", " ") == norm_stem:
+                                  chosen = lname
+                                  break
+                          if not chosen:
+                              chosen = libs[0].get("name")
+                          if chosen:
+                              to_install.append(chosen)
+                  except Exception as e:
+                      print(f"Search parse error for {stem}: {e}")
+
+          # Deduplicate while preserving order
+          seen = set()
+          unique_libs = []
+          for lib in to_install:
+              if lib.lower() not in seen:
+                  seen.add(lib.lower())
+                  unique_libs.append(lib)
+
+          print("Auto-detected libraries to install:", unique_libs)
+          for lib in unique_libs:
+              print(f"Installing library: {lib}")
+              subprocess.run(["arduino-cli", "lib", "install", lib], check=False)
+          EOF
+
+      - name: Compile to Binary (With Auto-Retry for Missing Headers)
         env:
           BOARD: ${{ inputs.board }}
         run: |
@@ -71,8 +184,26 @@ jobs:
           if [ "$BOARD" = "esp32:esp32:esp32s3" ]; then
             FQBN="esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi"
           fi
-          arduino-cli compile --fqbn "$FQBN" --output-dir ./output ./sketch
-          # Keep only main application binary (ignore bootloader/partitions for OTA & 0x10000 flash)
+
+          if ! arduino-cli compile --fqbn "$FQBN" --output-dir ./output ./sketch 2> compile_err.log; then
+            cat compile_err.log
+            MISSING=$(grep -oE "fatal error: [^:]+\.h: No such file" compile_err.log | sed -E 's/fatal error: ([^:]+)\.h: No such file/\1/' | head -n 5)
+            if [ -n "$MISSING" ]; then
+              for hdr in $MISSING; do
+                BASE=$(basename "$hdr")
+                echo "Auto-recovering missing header: $BASE"
+                LIB_NAME=$(arduino-cli lib search --names "$BASE" | grep -m1 '^Name:' | sed 's/Name: "//;s/"//')
+                if [ -n "$LIB_NAME" ]; then
+                  echo "Installing recovered library: $LIB_NAME"
+                  arduino-cli lib install "$LIB_NAME" || true
+                fi
+              done
+              arduino-cli compile --fqbn "$FQBN" --output-dir ./output ./sketch
+            else
+              exit 1
+            fi
+          fi
+
           cp ./output/sketch.ino.bin ./output/app.bin 2>/dev/null || true
 
       - name: Upload Compiled Firmware Artifact
