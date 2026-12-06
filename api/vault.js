@@ -1,7 +1,6 @@
 import zlib from 'zlib';
 
 function extractFileFromZip(zipBuf, targetSuffix) {
-  // Find End of Central Directory (EOCD) signature 0x06054b50 from the end of buffer
   let eocdOffset = -1;
   for (let i = zipBuf.length - 22; i >= Math.max(0, zipBuf.length - 65557); i--) {
     if (zipBuf.readUInt32LE(i) === 0x06054b50) {
@@ -87,7 +86,6 @@ export default async function handler(req, res) {
     const repoInfo = await repoInfoResp.json();
     const branch = repoInfo.default_branch || 'main';
 
-    // 1. LIST ALL SAVED DOCUMENTS
     if (action === 'list') {
       const r = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/contents/vault_docs?ref=${branch}&t=${Date.now()}`,
@@ -110,7 +108,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ docs });
     }
 
-    // 2. SAVE OR UPDATE DOCUMENT
     if (action === 'save') {
       const docId = id || `doc_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
@@ -144,7 +141,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId });
     }
 
-    // 3. DELETE DOCUMENT
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
       const check = await fetch(
@@ -163,7 +159,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
-    // 4. TRIGGER COMPILE ON GITHUB ACTIONS
     if (action === 'compile') {
       const safeName = (title || 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_');
       const ghResp = await fetch(
@@ -186,7 +181,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, startedAt: Date.now() });
     }
 
-    // 5. CHECK LATEST BUILD STATUS
     if (action === 'build_status') {
       const runsResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
@@ -204,7 +198,6 @@ export default async function handler(req, res) {
       });
     }
 
-    // 6. DOWNLOAD & EXTRACT .BIN DIRECTLY FROM GITHUB ARTIFACT
     if (action === 'get_bin') {
       const artResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}/artifacts?t=${Date.now()}`,
@@ -214,10 +207,9 @@ export default async function handler(req, res) {
       const artData = await artResp.json();
       const artifact = (artData.artifacts || [])[0];
       if (!artifact) {
-        return res.status(404).json({ error: 'No compiled binary artifact found (check code for C++ syntax errors).' });
+        return res.status(404).json({ error: 'No compiled binary artifact found.' });
       }
 
-      // Handle GitHub 302 redirect manually so Authorization header is not leaked to Azure Blob
       const redirectResp = await fetch(artifact.archive_download_url, {
         headers,
         redirect: 'manual'
@@ -237,19 +229,24 @@ export default async function handler(req, res) {
       if (!zipResp.ok) throw new Error(`Failed to fetch zip archive (HTTP ${zipResp.status})`);
       const zipBuffer = Buffer.from(await zipResp.arrayBuffer());
 
-      const binFile =
-        extractFileFromZip(zipBuffer, 'app.bin') ||
-        extractFileFromZip(zipBuffer, 'sketch.ino.bin') ||
-        extractFileFromZip(zipBuffer, '.bin') ||
-        extractFileFromZip(zipBuffer, '.hex');
-      if (!binFile) {
+      const mergedFile = extractFileFromZip(zipBuffer, 'merged_firmware.bin');
+      const appFile = extractFileFromZip(zipBuffer, 'app.bin') || extractFileFromZip(zipBuffer, 'sketch.ino.bin') || extractFileFromZip(zipBuffer, '.bin');
+      const bootFile = extractFileFromZip(zipBuffer, 'sketch.ino.bootloader.bin');
+      const partFile = extractFileFromZip(zipBuffer, 'sketch.ino.partitions.bin');
+
+      const primary = mergedFile || appFile;
+      if (!primary) {
         return res.status(404).json({ error: 'Binary file not found inside zip archive.' });
       }
 
       return res.status(200).json({
         ok: true,
-        binBase64: binFile.toString('base64'),
-        size: binFile.length
+        binBase64: primary.toString('base64'),
+        size: primary.length,
+        isMerged: Boolean(mergedFile),
+        appBase64: appFile ? appFile.toString('base64') : null,
+        bootBase64: bootFile ? bootFile.toString('base64') : null,
+        partBase64: partFile ? partFile.toString('base64') : null
       });
     }
 
@@ -257,4 +254,4 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-                           }
+}
