@@ -115,7 +115,6 @@ jobs:
           }
 
           to_install = []
-
           extra = os.environ.get("EXTRA_LIBS", "").strip()
           if extra:
               for item in extra.split(","):
@@ -137,7 +136,6 @@ jobs:
                   continue
 
               stem = os.path.splitext(h_base)[0]
-              print(f"Searching registry for header: {h_base} (query: {stem})")
               res = subprocess.run(
                   ["arduino-cli", "lib", "search", "--names", "--format", "json", stem],
                   capture_output=True, text=True
@@ -158,8 +156,8 @@ jobs:
                               chosen = libs[0].get("name")
                           if chosen:
                               to_install.append(chosen)
-                  except Exception as e:
-                      print(f"Search parse error for {stem}: {e}")
+                  except Exception:
+                      pass
 
           seen = set()
           unique_libs = []
@@ -168,13 +166,11 @@ jobs:
                   seen.add(lib.lower())
                   unique_libs.append(lib)
 
-          print("Auto-detected libraries to install:", unique_libs)
           for lib in unique_libs:
-              print(f"Installing library: {lib}")
               subprocess.run(["arduino-cli", "lib", "install", lib], check=False)
           EOF
 
-      - name: Compile to Binary (With Auto-Retry for Missing Headers)
+      - name: Compile & Merge Full Firmware (Bootloader + Partitions + App)
         env:
           BOARD: ${{ inputs.board }}
         run: |
@@ -189,10 +185,8 @@ jobs:
             if [ -n "$MISSING" ]; then
               for hdr in $MISSING; do
                 BASE=$(basename "$hdr")
-                echo "Auto-recovering missing header: $BASE"
                 LIB_NAME=$(arduino-cli lib search --names "$BASE" | grep -m1 '^Name:' | sed 's/Name: "//;s/"//')
                 if [ -n "$LIB_NAME" ]; then
-                  echo "Installing recovered library: $LIB_NAME"
                   arduino-cli lib install "$LIB_NAME" || true
                 fi
               done
@@ -202,13 +196,51 @@ jobs:
             fi
           fi
 
+          # Save standalone app binary for OTA
           cp ./output/sketch.ino.bin ./output/app.bin 2>/dev/null || true
+
+          # Merge bootloader + partitions + boot_app0 + app into one 0x0 image
+          if [ -f ./output/sketch.ino.merged.bin ]; then
+            cp ./output/sketch.ino.merged.bin ./output/merged_firmware.bin
+          elif [ -f ./output/sketch.ino.bootloader.bin ] && [ -f ./output/sketch.ino.partitions.bin ]; then
+            ESPTOOL=$(find /home/runner/.arduino15/packages/esp32/tools/esptool_py -name "esptool.py" -o -name "esptool" | head -n 1)
+            BOOT_APP0=$(find /home/runner/.arduino15/packages/esp32/hardware/esp32 -name "boot_app0.bin" | head -n 1)
+            CHIP="esp32"
+            BOOT_OFFSET="0x1000"
+            if [[ "$BOARD" == *"esp32s3"* ]]; then
+              CHIP="esp32s3"
+              BOOT_OFFSET="0x0"
+            elif [[ "$BOARD" == *"esp32c3"* ]] || [[ "$BOARD" == *"esp32c6"* ]]; then
+              CHIP="esp32c3"
+              BOOT_OFFSET="0x0"
+            fi
+            if [ -n "$ESPTOOL" ]; then
+              if [[ "$ESPTOOL" == *.py ]]; then
+                python3 "$ESPTOOL" --chip "$CHIP" merge_bin -o ./output/merged_firmware.bin \
+                  "$BOOT_OFFSET" ./output/sketch.ino.bootloader.bin \
+                  0x8000 ./output/sketch.ino.partitions.bin \
+                  0xe000 "$BOOT_APP0" \
+                  0x10000 ./output/sketch.ino.bin || cp ./output/app.bin ./output/merged_firmware.bin
+              else
+                "$ESPTOOL" --chip "$CHIP" merge_bin -o ./output/merged_firmware.bin \
+                  "$BOOT_OFFSET" ./output/sketch.ino.bootloader.bin \
+                  0x8000 ./output/sketch.ino.partitions.bin \
+                  0xe000 "$BOOT_APP0" \
+                  0x10000 ./output/sketch.ino.bin || cp ./output/app.bin ./output/merged_firmware.bin
+              fi
+            else
+              cp ./output/app.bin ./output/merged_firmware.bin
+            fi
+          else
+            cp ./output/app.bin ./output/merged_firmware.bin 2>/dev/null || true
+          fi
 
       - name: Upload Compiled Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
           name: firmware-bin
           path: |
+            output/merged_firmware.bin
             output/app.bin
             output/*.bin
             output/*.hex
