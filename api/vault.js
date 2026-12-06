@@ -1,25 +1,44 @@
 import zlib from 'zlib';
 
 function extractFileFromZip(zipBuf, targetSuffix) {
-  let offset = 0;
-  while (offset + 30 <= zipBuf.length) {
-    const sig = zipBuf.readUInt32LE(offset);
-    if (sig !== 0x04034b50) break;
-    const method = zipBuf.readUInt16LE(offset + 8);
-    const compSize = zipBuf.readUInt32LE(offset + 18);
-    const nameLen = zipBuf.readUInt16LE(offset + 26);
-    const extraLen = zipBuf.readUInt16LE(offset + 28);
-    const fileName = zipBuf.toString('utf8', offset + 30, offset + 30 + nameLen);
-    const dataStart = offset + 30 + nameLen + extraLen;
-    const dataEnd = dataStart + compSize;
-    if (dataEnd > zipBuf.length) break;
+  // Find End of Central Directory (EOCD) signature 0x06054b50 from the end of buffer
+  let eocdOffset = -1;
+  for (let i = zipBuf.length - 22; i >= Math.max(0, zipBuf.length - 65557); i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) return null;
+
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  let cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cdOffset + 46 > zipBuf.length) break;
+    if (zipBuf.readUInt32LE(cdOffset) !== 0x02014b50) break;
+
+    const method = zipBuf.readUInt16LE(cdOffset + 10);
+    const compSize = zipBuf.readUInt32LE(cdOffset + 20);
+    const nameLen = zipBuf.readUInt16LE(cdOffset + 28);
+    const extraLen = zipBuf.readUInt16LE(cdOffset + 30);
+    const commentLen = zipBuf.readUInt16LE(cdOffset + 32);
+    const localHeaderOffset = zipBuf.readUInt32LE(cdOffset + 42);
+    const fileName = zipBuf.toString('utf8', cdOffset + 46, cdOffset + 46 + nameLen);
 
     if (fileName.endsWith(targetSuffix)) {
-      const slice = zipBuf.subarray(dataStart, dataEnd);
-      if (method === 0) return slice;
-      if (method === 8) return zlib.inflateRawSync(slice);
+      const localNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+      const localExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      const dataEnd = dataStart + compSize;
+
+      if (dataEnd <= zipBuf.length) {
+        const slice = zipBuf.subarray(dataStart, dataEnd);
+        if (method === 0) return slice;
+        if (method === 8) return zlib.inflateRawSync(slice);
+      }
     }
-    offset = dataEnd;
+    cdOffset += 46 + nameLen + extraLen + commentLen;
   }
   return null;
 }
@@ -198,16 +217,33 @@ export default async function handler(req, res) {
         return res.status(404).json({ error: 'No compiled binary artifact found (check code for C++ syntax errors).' });
       }
 
-      const zipResp = await fetch(artifact.archive_download_url, { headers });
-      if (!zipResp.ok) throw new Error('Failed to download artifact zip');
+      // Handle GitHub 302 redirect manually so Authorization header is not leaked to Azure Blob
+      const redirectResp = await fetch(artifact.archive_download_url, {
+        headers,
+        redirect: 'manual'
+      });
+
+      let zipResp;
+      if (redirectResp.status >= 300 && redirectResp.status < 400) {
+        const signedUrl = redirectResp.headers.get('location');
+        if (!signedUrl) throw new Error('GitHub redirect missing location header');
+        zipResp = await fetch(signedUrl);
+      } else if (redirectResp.ok) {
+        zipResp = redirectResp;
+      } else {
+        throw new Error(`Artifact download error (HTTP ${redirectResp.status})`);
+      }
+
+      if (!zipResp.ok) throw new Error(`Failed to fetch zip archive (HTTP ${zipResp.status})`);
       const zipBuffer = Buffer.from(await zipResp.arrayBuffer());
 
       const binFile =
         extractFileFromZip(zipBuffer, 'app.bin') ||
+        extractFileFromZip(zipBuffer, 'sketch.ino.bin') ||
         extractFileFromZip(zipBuffer, '.bin') ||
         extractFileFromZip(zipBuffer, '.hex');
       if (!binFile) {
-        return res.status(404).json({ error: 'Binary file not found inside archive.' });
+        return res.status(404).json({ error: 'Binary file not found inside zip archive.' });
       }
 
       return res.status(200).json({
@@ -221,4 +257,4 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-}
+                           }
