@@ -1,19 +1,15 @@
 import zlib from 'zlib';
 import crypto from 'crypto';
 
-function getAesKeySha256(passcode) {
+function getAesKey(passcode) {
   return crypto.createHash('sha256').update(String(passcode)).digest();
-}
-
-function getAesKeyScrypt(passcode) {
-  return crypto.scryptSync(String(passcode), 'codevault-salt', 32);
 }
 
 function encryptText(plainText, passcode) {
   const text = String(plainText || '');
   if (!text) return '';
   if (text.startsWith('ENC_V1:')) return text;
-  const key = getAesKeySha256(passcode);
+  const key = getAesKey(passcode);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
@@ -21,59 +17,21 @@ function encryptText(plainText, passcode) {
   return 'ENC_V1:' + Buffer.concat([iv, tag, encrypted]).toString('base64');
 }
 
-function tryGcm(key, iv, tag, ciphertext) {
+function decryptText(storedText, passcode) {
+  const text = String(storedText || '');
+  if (!text.startsWith('ENC_V1:')) return text;
   try {
+    const raw = Buffer.from(text.slice(7), 'base64');
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const key = getAesKey(passcode);
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch {
-    return null;
+    return text;
   }
-}
-
-function decryptText(storedText, passcode) {
-  const text = String(storedText || '');
-  if (!text.startsWith('ENC_V1:')) return text;
-
-  const payloadB64 = text.slice(7).trim();
-  const raw = Buffer.from(payloadB64, 'base64');
-
-  const candidatePasscodes = [
-    String(passcode).trim(),
-    (process.env.OLD_VAULT_PASSCODE || '').trim()
-  ].filter(Boolean);
-
-  for (const pass of candidatePasscodes) {
-    const keys = [
-      getAesKeySha256(pass),
-      getAesKeyScrypt(pass),
-      Buffer.from(pass.padEnd(32, '0').slice(0, 32), 'utf8')
-    ];
-
-    for (const key of keys) {
-      // Layout A: 12-byte IV + 16-byte Tag + Ciphertext
-      if (raw.length > 28) {
-        const resA = tryGcm(key, raw.subarray(0, 12), raw.subarray(12, 28), raw.subarray(28));
-        if (resA !== null) return resA;
-
-        // Layout B: 12-byte IV + Ciphertext + 16-byte Tag (WebCrypto standard!)
-        const resB = tryGcm(key, raw.subarray(0, 12), raw.subarray(raw.length - 16), raw.subarray(12, raw.length - 16));
-        if (resB !== null) return resB;
-      }
-
-      // Layout C: 16-byte IV + 16-byte Tag + Ciphertext
-      if (raw.length > 32) {
-        const resC = tryGcm(key, raw.subarray(0, 16), raw.subarray(16, 32), raw.subarray(32));
-        if (resC !== null) return resC;
-
-        // Layout D: 16-byte IV + Ciphertext + 16-byte Tag
-        const resD = tryGcm(key, raw.subarray(0, 16), raw.subarray(raw.length - 16), raw.subarray(16, raw.length - 16));
-        if (resD !== null) return resD;
-      }
-    }
-  }
-
-  return '[Encrypted with a previous passcode — if you changed VAULT_PASSCODE, add OLD_VAULT_PASSCODE in Vercel Env Vars]\n' + text;
 }
 
 function extractFileFromZip(zipBuf, targetSuffix) {
@@ -162,6 +120,7 @@ export default async function handler(req, res) {
     const repoInfo = await repoInfoResp.json();
     const branch = repoInfo.default_branch || 'main';
 
+    // 1. LIST & DECRYPT ALL SAVED DOCUMENTS
     if (action === 'list') {
       const r = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/contents/vault_docs?ref=${branch}&t=${Date.now()}`,
@@ -190,6 +149,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ docs });
     }
 
+    // 2. ENCRYPT & SAVE OR UPDATE DOCUMENT
     if (action === 'save') {
       const docId = id || `doc_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
@@ -223,6 +183,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId });
     }
 
+    // 3. DELETE DOCUMENT
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
       const check = await fetch(
@@ -241,6 +202,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
+    // 4. TRIGGER COMPILE ON GITHUB ACTIONS
     if (action === 'compile') {
       const safeName = (title || 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_');
       const ghResp = await fetch(
@@ -263,6 +225,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, startedAt: Date.now() });
     }
 
+    // 5. CHECK LATEST BUILD STATUS
     if (action === 'build_status') {
       const runsResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
@@ -280,6 +243,7 @@ export default async function handler(req, res) {
       });
     }
 
+    // 6. DOWNLOAD & EXTRACT MERGED + APP .BIN FROM GITHUB ARTIFACT
     if (action === 'get_bin') {
       const artResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}/artifacts?t=${Date.now()}`,
@@ -337,4 +301,3 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: err.message });
   }
 }
-  
