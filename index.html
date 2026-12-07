@@ -81,13 +81,25 @@
     <main>
       <div id="globalError" class="error-banner hidden"></div>
 
+      <!-- TAB 1: VAULT -->
       <div id="pageVault">
-        <input id="searchInput" type="search" placeholder="Search saved code or notes..." />
+        <div class="row" style="margin-bottom:10px;">
+          <input id="searchInput" type="search" placeholder="Search saved code or notes..." style="flex:1; margin-bottom:0;" />
+          <button id="vaultImportBtn" type="button" class="btn btn-primary">+ Import File</button>
+        </div>
         <div id="docList"><div class="card" style="color:var(--muted);">Loading from GitHub...</div></div>
       </div>
 
+      <!-- TAB 2: EDITOR + FILE IMPORT/DOWNLOAD + COMPILER + FLASHER -->
       <div id="pageEditor" class="hidden">
         <div class="card">
+          <input id="fileImporter" type="file" accept=".ino,.cpp,.c,.h,.hpp,.py,.html,.htm,.css,.js,.json,.txt,.md,.xml,.yaml,.yml,.sh" class="hidden" />
+
+          <div class="row" style="margin-bottom:10px;">
+            <button id="importFileBtn" type="button" class="btn btn-outline" style="flex:1;">Import from Phone</button>
+            <button id="downloadFileBtn" type="button" class="btn btn-outline" style="flex:1;">Download to Phone</button>
+          </div>
+
           <input id="docTitle" type="text" placeholder="File title (e.g., SmartCare_ESP32S3.ino)" />
           <select id="docLang">
             <option value="cpp">C++ / Arduino (.ino / .cpp)</option>
@@ -95,11 +107,11 @@
             <option value="html">HTML / CSS / JS</option>
             <option value="text">Plain Note (.txt)</option>
           </select>
-          <textarea id="docCode" placeholder="Paste or write your code here..."></textarea>
+          <textarea id="docCode" placeholder="Paste, write, or import your file here..."></textarea>
           <div class="row">
             <button id="saveBtn" type="button" class="btn btn-primary">Save to Cloud</button>
-            <button id="clearBtn" type="button" class="btn btn-outline">New Blank</button>
-          </div>
+            <button id="clearBtn" type="button" class="btn btn-
+                   </div>
 
           <div class="panel-box">
             <h3>1. Auto Cloud Compiler (Zero-Click .bin Fetch)</h3>
@@ -143,6 +155,7 @@
         </div>
       </div>
 
+      <!-- TAB 3: SERIAL MONITOR -->
       <div id="pageSerial" class="hidden">
         <div class="card">
           <div class="doc-title">USB-OTG Serial Monitor (115200 Baud)</div>
@@ -160,12 +173,14 @@
         </div>
       </div>
 
+      <!-- TAB 4: QUICK VIEW -->
       <div id="pageQuick" class="hidden">
         <div class="card">
           <div class="doc-title" id="qvTitle">No document selected</div>
           <div class="doc-meta" id="qvMeta">Open any document from the Vault.</div>
           <div class="row" style="margin-bottom:12px;">
             <button id="qvCopyBtn" type="button" class="btn btn-primary">Copy Code</button>
+            <button id="qvDownloadBtn" type="button" class="btn btn-outline">Download File</button>
             <button id="qvEditBtn" type="button" class="btn btn-outline">Edit</button>
           </div>
           <pre id="qvCode"></pre>
@@ -192,6 +207,7 @@
     var activeDoc = null;
     var compiledBinBytes = null;
     var compiledBinBinaryString = "";
+    var compiledAppBytes = null;
     var compiledName = "firmware.bin";
 
     var serialPort = null;
@@ -219,6 +235,42 @@
       if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
       el.textContent = msg;
       el.classList.remove("hidden");
+    }
+
+    function detectLangFromFilename(name) {
+      var lower = String(name || "").toLowerCase();
+      if (lower.endsWith(".py")) return "python";
+      if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".css") || lower.endsWith(".js")) return "html";
+      if (lower.endsWith(".ino") || lower.endsWith(".cpp") || lower.endsWith(".c") || lower.endsWith(".h") || lower.endsWith(".hpp")) return "cpp";
+      return "text";
+    }
+
+    function buildDownloadFilename(title, lang) {
+      var clean = (title || "untitled").trim().replace(/[\\/:*?"<>|]/g, "_");
+      if (/\.[a-zA-Z0-9]{1,6}$/.test(clean)) return clean;
+      var extMap = { cpp: ".ino", python: ".py", html: ".html", text: ".txt" };
+      return clean + (extMap[lang] || ".txt");
+    }
+
+    function downloadTextFile(title, lang, content) {
+      var filename = buildDownloadFilename(title, lang);
+      var blob = new Blob([content || ""], { type: "text/plain;charset=utf-8" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      toast("Downloaded " + filename);
+    }
+
+    function b64ToBytes(b64) {
+      var raw = atob(b64);
+      var arr = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+      return { raw: raw, bytes: arr };
     }
 
     async function apiCall(payload) {
@@ -254,6 +306,42 @@
     $("tabEditor").onclick = function () { switchPage("Editor"); };
     $("tabSerial").onclick = function () { switchPage("Serial"); };
     $("tabQuick").onclick = function () { switchPage("Quick"); };
+
+    // PHONE FILE IMPORT HANDLERS
+    $("importFileBtn").onclick = function () {
+      $("fileImporter").value = "";
+      $("fileImporter").click();
+    };
+    $("vaultImportBtn").onclick = function () {
+      editingId = null;
+      $("fileImporter").value = "";
+      $("fileImporter").click();
+    };
+    $("fileImporter").onchange = function (e) {
+      var file = e.target.files && e.target.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function (ev) {
+        $("docTitle").value = file.name;
+        $("docLang").value = detectLangFromFilename(file.name);
+        $("docCode").value = String(ev.target.result || "");
+        $("compileStatus").textContent = "";
+        $("flashPanel").classList.add("hidden");
+        switchPage("Editor");
+        toast("Imported " + file.name);
+      };
+      reader.onerror = function () {
+        toast("Failed to read file from phone");
+      };
+      reader.readAsText(file);
+    };
+
+    // DIRECT DOWNLOAD FROM EDITOR
+    $("downloadFileBtn").onclick = function () {
+      var codeVal = $("docCode").value;
+      if (!codeVal.trim()) return toast("Nothing to download!");
+      downloadTextFile($("docTitle").value, $("docLang").value, codeVal);
+    };
 
     async function unlockAndLoad(codeInput) {
       showAuthError("");
@@ -318,7 +406,7 @@
                (d.code || "").toLowerCase().indexOf(term) !== -1;
       });
       if (!filtered.length) {
-        $("docList").innerHTML = '<div class="card" style="color:var(--muted);">No documents saved yet. Tap "Code &amp; Flash" to add one.</div>';
+        $("docList").innerHTML = '<div class="card" style="color:var(--muted);">No documents saved yet. Tap "+ Import File" or "Code &amp; Flash" to add one.</div>';
         return;
       }
       $("docList").innerHTML = filtered.map(function (d) {
@@ -327,6 +415,7 @@
           '<div class="doc-meta">' + esc(d.lang || "text") + '</div>' +
           '<div class="row">' +
             '<button type="button" class="btn btn-primary" data-copy="' + d.id + '">Copy</button>' +
+            '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
             '<button type="button" class="btn btn-outline" data-view="' + d.id + '">Open</button>' +
             '<button type="button" class="btn btn-outline" data-edit="' + d.id + '">Edit / Flash</button>' +
             '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>' +
@@ -339,6 +428,12 @@
           var item = allDocs.find(function (x) { return x.id === b.dataset.copy; });
           navigator.clipboard.writeText(item.code || "");
           toast("Copied!");
+        };
+      });
+      $("docList").querySelectorAll("[data-dl]").forEach(function (b) {
+        b.onclick = function () {
+          var item = allDocs.find(function (x) { return x.id === b.dataset.dl; });
+          downloadTextFile(item.title, item.lang, item.code);
         };
       });
       $("docList").querySelectorAll("[data-view]").forEach(function (b) {
@@ -410,6 +505,10 @@
       navigator.clipboard.writeText(activeDoc.code || "");
       toast("Copied!");
     };
+    $("qvDownloadBtn").onclick = function () {
+      if (!activeDoc) return;
+      downloadTextFile(activeDoc.title, activeDoc.lang, activeDoc.code);
+    };
     $("qvEditBtn").onclick = function () {
       if (!activeDoc) return;
       editingId = activeDoc.id;
@@ -456,13 +555,15 @@
         $("compileStatus").textContent = "3/3 Fetching compiled .bin directly into browser...";
         var binRes = await apiCall({ action: "get_bin", runId: runInfo.runId });
 
-        var raw = atob(binRes.binBase64);
-        compiledBinBinaryString = raw;
-        compiledBinBytes = new Uint8Array(raw.length);
-        for (var i = 0; i < raw.length; i++) compiledBinBytes[i] = raw.charCodeAt(i);
-        compiledName = (($("docTitle").value.trim() || "firmware").replace(/[^a-zA-Z0-9_-]/g, "_")) + ".bin";
+        var mainBin = b64ToBytes(binRes.binBase64);
+        compiledBinBinaryString = mainBin.raw;
+        compiledBinBytes = mainBin.bytes;
+        compiledAppBytes = binRes.appBase64 ? b64ToBytes(binRes.appBase64).bytes : mainBin.bytes;
 
-        $("compileStatus").textContent = "Compiled & loaded automatically! Choose USB or Wi-Fi OTA below.";
+        var baseTitle = ($("docTitle").value.trim() || "firmware").replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_");
+        compiledName = binRes.isMerged ? (baseTitle + "_merged_0x0.bin") : (baseTitle + ".bin");
+
+        $("compileStatus").textContent = "Compiled & loaded automatically! Choose USB, Save .bin, or Wi-Fi OTA below.";
         $("binBadge").textContent = compiledName + " (" + (binRes.size / 1024).toFixed(1) + " KB) Ready";
         $("flashPanel").classList.remove("hidden");
         toast("Firmware Ready!");
@@ -480,12 +581,13 @@
       a.href = URL.createObjectURL(blob);
       a.download = compiledName;
       a.click();
+      toast("Downloaded " + compiledName);
     };
 
     $("usbFlashBtn").onclick = async function () {
       if (!compiledBinBinaryString) return toast("Compile firmware first!");
       if (!("serial" in navigator)) {
-        $("flashLog").textContent = "Your mobile browser does not allow direct Web Serial USB access. Use 'Save .bin' or 'Upload OTA' instead, or open this page in desktop Chrome/Edge.";
+        $("flashLog").textContent = "Your mobile browser does not allow direct Web Serial USB access. Tap 'Save .bin' to flash via your Android flasher app at 0x0, or use 'Upload OTA'.";
         return;
       }
 
@@ -509,10 +611,11 @@
 
         $("flashLog").textContent += "Connecting to ESP bootloader (hold BOOT if needed)..." + NL;
         await loader.main();
-        $("flashLog").textContent += "Flashing app.bin to 0x10000..." + NL;
+        var targetAddr = compiledName.indexOf("_merged_0x0") !== -1 ? 0x0 : 0x10000;
+        $("flashLog").textContent += "Flashing " + compiledName + " to 0x" + targetAddr.toString(16) + "..." + NL;
 
         await loader.writeFlash({
-          fileArray: [{ data: compiledBinBinaryString, address: 0x10000 }],
+          fileArray: [{ data: compiledBinBinaryString, address: targetAddr }],
           flashSize: "keep",
           flashMode: "keep",
           flashFreq: "keep",
@@ -540,15 +643,16 @@
     };
 
     $("otaFlashBtn").onclick = async function () {
-      if (!compiledBinBytes) return toast("Compile firmware first!");
+      var otaPayload = compiledAppBytes || compiledBinBytes;
+      if (!otaPayload) return toast("Compile firmware first!");
       var ip = $("otaIpInput").value.trim();
       if (!ip) return toast("Enter your ESP32 Wi-Fi IP address!");
 
       $("otaFlashBtn").disabled = true;
-      $("flashLog").textContent = "Sending " + compiledName + " over Wi-Fi to http://" + ip + "/update ...";
+      $("flashLog").textContent = "Sending app firmware over Wi-Fi to http://" + ip + "/update ...";
       try {
         var formData = new FormData();
-        formData.append("update", new Blob([compiledBinBytes], { type: "application/octet-stream" }), compiledName);
+        formData.append("update", new Blob([otaPayload], { type: "application/octet-stream" }), "app.bin");
 
         var resp = await fetch("http://" + ip + "/update", {
           method: "POST",
