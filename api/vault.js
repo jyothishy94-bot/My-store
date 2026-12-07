@@ -1,4 +1,38 @@
 import zlib from 'zlib';
+import crypto from 'crypto';
+
+function getAesKey(passcode) {
+  return crypto.createHash('sha256').update(String(passcode)).digest();
+}
+
+function encryptText(plainText, passcode) {
+  const text = String(plainText || '');
+  if (!text) return '';
+  if (text.startsWith('ENC_V1:')) return text;
+  const key = getAesKey(passcode);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return 'ENC_V1:' + Buffer.concat([iv, tag, encrypted]).toString('base64');
+}
+
+function decryptText(storedText, passcode) {
+  const text = String(storedText || '');
+  if (!text.startsWith('ENC_V1:')) return text;
+  try {
+    const raw = Buffer.from(text.slice(7), 'base64');
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const key = getAesKey(passcode);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch (e) {
+    return '[Decryption error: check VAULT_PASSCODE] ' + text;
+  }
+}
 
 function extractFileFromZip(zipBuf, targetSuffix) {
   let eocdOffset = -1;
@@ -86,6 +120,7 @@ export default async function handler(req, res) {
     const repoInfo = await repoInfoResp.json();
     const branch = repoInfo.default_branch || 'main';
 
+    // 1. LIST & DECRYPT ALL SAVED DOCUMENTS
     if (action === 'list') {
       const r = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/contents/vault_docs?ref=${branch}&t=${Date.now()}`,
@@ -101,13 +136,20 @@ export default async function handler(req, res) {
           const fr = await fetch(`${f.url}&t=${Date.now()}`, { headers, cache: 'no-store' });
           const fd = await fr.json();
           const parsed = JSON.parse(Buffer.from(fd.content, 'base64').toString('utf8'));
-          return { ...parsed, id: f.name.replace('.json', ''), sha: fd.sha };
+          return {
+            ...parsed,
+            title: decryptText(parsed.title, expectedPass),
+            code: decryptText(parsed.code, expectedPass),
+            id: f.name.replace('.json', ''),
+            sha: fd.sha
+          };
         })
       );
       docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       return res.status(200).json({ docs });
     }
 
+    // 2. ENCRYPT & SAVE OR UPDATE DOCUMENT
     if (action === 'save') {
       const docId = id || `doc_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
@@ -124,7 +166,7 @@ export default async function handler(req, res) {
       const payload = {
         title: title || 'Untitled',
         lang: lang || 'text',
-        code: code || '',
+        code: encryptText(code || '', expectedPass),
         updatedAt: Date.now()
       };
       const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
@@ -141,6 +183,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId });
     }
 
+    // 3. DELETE DOCUMENT
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
       const check = await fetch(
@@ -159,6 +202,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
+    // 4. TRIGGER COMPILE ON GITHUB ACTIONS
     if (action === 'compile') {
       const safeName = (title || 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_');
       const ghResp = await fetch(
@@ -181,6 +225,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, startedAt: Date.now() });
     }
 
+    // 5. CHECK LATEST BUILD STATUS
     if (action === 'build_status') {
       const runsResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
@@ -198,6 +243,7 @@ export default async function handler(req, res) {
       });
     }
 
+    // 6. DOWNLOAD & EXTRACT MERGED + APP .BIN FROM GITHUB ARTIFACT
     if (action === 'get_bin') {
       const artResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}/artifacts?t=${Date.now()}`,
@@ -254,4 +300,5 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-}
+      }
+      
