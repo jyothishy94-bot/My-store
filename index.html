@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CodeVault — Cloud Compiler, USB/OTA Flasher & Serial Monitor</title>
+  <title>CodeVault — Cloud Compiler, Media Vault &amp; Flasher</title>
   <style>
     :root {
       --bg: #f8fafc; --surface: #ffffff; --border: #e2e8f0;
@@ -35,7 +35,7 @@
     .btn-dark { background: var(--dark); color: #fff; }
     .btn-full { width: 100%; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .doc-title { font-weight: 700; font-size: 1rem; margin-bottom: 4px; }
+    .doc-title { font-weight: 700; font-size: 1rem; margin-bottom: 4px; word-break: break-word; }
     .doc-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
     pre { background: #f1f5f9; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 0.85rem; white-space: pre-wrap; word-break: break-word; }
     .panel-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px; margin-top: 12px; }
@@ -46,6 +46,12 @@
     .error-banner { background: #fee2e2; color: #b91c1c; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 10px; word-break: break-word; }
     .auth-alert { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; padding: 10px 12px; border-radius: 8px; font-size: 0.86rem; margin-top: 12px; font-weight: 600; word-break: break-word; }
     .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #dbeafe; color: #1e40af; margin-bottom: 8px; }
+    .filter-bar { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 10px; padding-bottom: 2px; }
+    .filter-pill { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .filter-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .media-preview { width: 100%; max-height: 440px; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); background: #0f172a; display: block; margin-top: 8px; }
+    .progress-bar-wrap { background: #e2e8f0; border-radius: 999px; height: 10px; overflow: hidden; margin: 10px 0; }
+    .progress-bar-fill { background: var(--primary); height: 100%; width: 0%; transition: width 0.2s; }
     #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; }
     #toast.show { opacity: 1; }
   </style>
@@ -55,7 +61,7 @@
   <section id="authView" class="auth-wrap">
     <div class="auth-card">
       <h1>CodeVault</h1>
-      <p>Enter your secret passcode to unlock your vault, direct USB/OTA flasher &amp; Serial Monitor.</p>
+      <p>Enter your secret passcode to unlock your code, photos, videos, audio &amp; flasher.</p>
       <input id="passInput" type="password" placeholder="Secret Passcode" />
       <button id="unlockBtn" type="button" class="btn btn-primary btn-full">Unlock Vault</button>
       <div id="authError" class="auth-alert hidden"></div>
@@ -81,20 +87,36 @@
     <main>
       <div id="globalError" class="error-banner hidden"></div>
 
-      <!-- TAB 1: VAULT -->
+      <!-- TAB 1: VAULT (CODE + IMAGES + VIDEOS + AUDIO + LARGE FILES) -->
       <div id="pageVault">
+        <input id="anyFileImporter" type="file" class="hidden" />
+
         <div class="row" style="margin-bottom:10px;">
-          <input id="searchInput" type="search" placeholder="Search saved code or notes..." style="flex:1; margin-bottom:0;" />
-          <button id="vaultImportBtn" type="button" class="btn btn-primary">+ Import File</button>
+          <input id="searchInput" type="search" placeholder="Search saved code, photos, videos, audio..." style="flex:1; margin-bottom:0;" />
+          <button id="vaultImportBtn" type="button" class="btn btn-primary">+ Upload File / Media</button>
         </div>
+
+        <div id="uploadStatusCard" class="card hidden" style="background:#eff6ff; border-color:#bfdbfe;">
+          <div class="doc-title" id="uploadStatusTitle" style="color:#1e40af;">Uploading file...</div>
+          <div class="progress-bar-wrap"><div id="uploadProgressFill" class="progress-bar-fill"></div></div>
+          <div class="doc-meta" id="uploadStatusMeta" style="margin-bottom:0;">Preparing direct upload...</div>
+        </div>
+
+        <div class="filter-bar">
+          <button type="button" class="filter-pill active" data-filter="all">All</button>
+          <button type="button" class="filter-pill" data-filter="code">Code &amp; Notes</button>
+          <button type="button" class="filter-pill" data-filter="image">Images</button>
+          <button type="button" class="filter-pill" data-filter="video">Videos</button>
+          <button type="button" class="filter-pill" data-filter="audio">Audio</button>
+          <button type="button" class="filter-pill" data-filter="file">Other Files</button>
+        </div>
+
         <div id="docList"><div class="card" style="color:var(--muted);">Loading from GitHub...</div></div>
       </div>
 
       <!-- TAB 2: EDITOR + FILE IMPORT/DOWNLOAD + COMPILER + FLASHER -->
       <div id="pageEditor" class="hidden">
         <div class="card">
-          <input id="fileImporter" type="file" accept=".ino,.cpp,.c,.h,.hpp,.py,.html,.htm,.css,.js,.json,.txt,.md,.xml,.yaml,.yml,.sh" class="hidden" />
-
           <div class="row" style="margin-bottom:10px;">
             <button id="importFileBtn" type="button" class="btn btn-outline" style="flex:1;">Import from Phone</button>
             <button id="downloadFileBtn" type="button" class="btn btn-outline" style="flex:1;">Download to Phone</button>
@@ -107,11 +129,11 @@
             <option value="html">HTML / CSS / JS</option>
             <option value="text">Plain Note (.txt)</option>
           </select>
-          <textarea id="docCode" placeholder="Paste, write, or import your file here..."></textarea>
+          <textarea id="docCode" placeholder="Paste, write, or import your code here..."></textarea>
           <div class="row">
             <button id="saveBtn" type="button" class="btn btn-primary">Save to Cloud</button>
-            <button id="clearBtn" type="button" class="btn btn-
-                   </div>
+            <button id="clearBtn" type="button" class="btn btn-outline">New Blank</button>
+          </div>
 
           <div class="panel-box">
             <h3>1. Auto Cloud Compiler (Zero-Click .bin Fetch)</h3>
@@ -173,16 +195,17 @@
         </div>
       </div>
 
-      <!-- TAB 4: QUICK VIEW -->
+      <!-- TAB 4: QUICK VIEW (CODE + IMAGE + VIDEO + AUDIO PLAYER) -->
       <div id="pageQuick" class="hidden">
         <div class="card">
-          <div class="doc-title" id="qvTitle">No document selected</div>
-          <div class="doc-meta" id="qvMeta">Open any document from the Vault.</div>
+          <div class="doc-title" id="qvTitle">No item selected</div>
+          <div class="doc-meta" id="qvMeta">Open any code note, photo, video, or audio file from the Vault.</div>
           <div class="row" style="margin-bottom:12px;">
             <button id="qvCopyBtn" type="button" class="btn btn-primary">Copy Code</button>
-            <button id="qvDownloadBtn" type="button" class="btn btn-outline">Download File</button>
+            <button id="qvDownloadBtn" type="button" class="btn btn-success">Download to Phone</button>
             <button id="qvEditBtn" type="button" class="btn btn-outline">Edit</button>
           </div>
+          <div id="qvMediaContainer" class="hidden"></div>
           <pre id="qvCode"></pre>
         </div>
       </div>
@@ -203,6 +226,7 @@
     var NL = String.fromCharCode(10);
     var passcode = localStorage.getItem("cv_pass") || "";
     var allDocs = [];
+    var currentFilter = "all";
     var editingId = null;
     var activeDoc = null;
     var compiledBinBytes = null;
@@ -235,6 +259,35 @@
       if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
       el.textContent = msg;
       el.classList.remove("hidden");
+    }
+
+    function formatBytes(bytes) {
+      var b = Number(bytes || 0);
+      if (b < 1024) return b + " B";
+      if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+      if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + " MB";
+      return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+    }
+
+    function isTextCodeFile(file) {
+      var name = String(file.name || "").toLowerCase();
+      var type = String(file.type || "").toLowerCase();
+      if (type.startsWith("image/") || type.startsWith("video/") || type.startsWith("audio/")) return false;
+      var textExts = [".ino", ".cpp", ".c", ".h", ".hpp", ".py", ".html", ".htm", ".css", ".js", ".json", ".txt", ".md", ".xml", ".yaml", ".yml", ".sh", ".csv"];
+      for (var i = 0; i < textExts.length; i++) {
+        if (name.endsWith(textExts[i])) return true;
+      }
+      return false;
+    }
+
+    function classifyMediaKind(doc) {
+      if (!doc.isMedia) return "code";
+      var mime = String(doc.mimeType || "").toLowerCase();
+      var name = String(doc.title || "").toLowerCase();
+      if (mime.startsWith("image/") || /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/.test(name)) return "image";
+      if (mime.startsWith("video/") || /\.(mp4|webm|mkv|mov|avi|3gp)$/.test(name)) return "video";
+      if (mime.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|aac|flac|opus)$/.test(name)) return "audio";
+      return "file";
     }
 
     function detectLangFromFilename(name) {
@@ -307,33 +360,118 @@
     $("tabSerial").onclick = function () { switchPage("Serial"); };
     $("tabQuick").onclick = function () { switchPage("Quick"); };
 
-    // PHONE FILE IMPORT HANDLERS
+    // FILTER PILLS
+    document.querySelectorAll(".filter-pill").forEach(function (btn) {
+      btn.onclick = function () {
+        document.querySelectorAll(".filter-pill").forEach(function (b) { b.classList.remove("active"); });
+        btn.classList.add("active");
+        currentFilter = btn.dataset.filter;
+        renderList();
+      };
+    });
+
+    // UNIFIED FILE / PHOTO / VIDEO / AUDIO IMPORTER
     $("importFileBtn").onclick = function () {
-      $("fileImporter").value = "";
-      $("fileImporter").click();
+      $("anyFileImporter").value = "";
+      $("anyFileImporter").click();
     };
     $("vaultImportBtn").onclick = function () {
       editingId = null;
-      $("fileImporter").value = "";
-      $("fileImporter").click();
+      $("anyFileImporter").value = "";
+      $("anyFileImporter").click();
     };
-    $("fileImporter").onchange = function (e) {
+
+    $("anyFileImporter").onchange = async function (e) {
       var file = e.target.files && e.target.files[0];
       if (!file) return;
-      var reader = new FileReader();
-      reader.onload = function (ev) {
-        $("docTitle").value = file.name;
-        $("docLang").value = detectLangFromFilename(file.name);
-        $("docCode").value = String(ev.target.result || "");
-        $("compileStatus").textContent = "";
-        $("flashPanel").classList.add("hidden");
-        switchPage("Editor");
-        toast("Imported " + file.name);
-      };
-      reader.onerror = function () {
-        toast("Failed to read file from phone");
-      };
-      reader.readAsText(file);
+
+      // Small text/code file (< 2 MB) -> open in Code Editor
+      if (isTextCodeFile(file) && file.size < 2 * 1024 * 1024) {
+        var reader = new FileReader();
+        reader.onload = function (ev) {
+          $("docTitle").value = file.name;
+          $("docLang").value = detectLangFromFilename(file.name);
+          $("docCode").value = String(ev.target.result || "");
+          $("compileStatus").textContent = "";
+          $("flashPanel").classList.add("hidden");
+          switchPage("Editor");
+          toast("Imported " + file.name);
+        };
+        reader.readAsText(file);
+        return;
+      }
+
+      // Image, Photo, Video, Audio, or Any Large File -> Direct GitHub Release Stream (Up to 2GB!)
+      switchPage("Vault");
+      $("uploadStatusCard").classList.remove("hidden");
+      $("uploadStatusTitle").textContent = "Uploading " + file.name + " (" + formatBytes(file.size) + ")";
+      $("uploadProgressFill").style.width = "5%";
+      $("uploadStatusMeta").textContent = "Initializing direct high-speed storage...";
+
+      try {
+        var initRes = await apiCall({
+          action: "media_upload_init",
+          assetName: file.name
+        });
+
+        var uploadedAsset = await new Promise(function (resolve, reject) {
+          var xhr = new XMLHttpRequest();
+          xhr.open("POST", initRes.uploadUrl, true);
+          xhr.setRequestHeader("Authorization", "Bearer " + initRes.token);
+          xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+          xhr.setRequestHeader("Accept", "application/vnd.github+json");
+
+          xhr.upload.onprogress = function (evt) {
+            if (evt.lengthComputable) {
+              var pct = Math.round((evt.loaded / evt.total) * 100);
+              $("uploadProgressFill").style.width = pct + "%";
+              $("uploadStatusMeta").textContent = "Uploaded " + formatBytes(evt.loaded) + " / " + formatBytes(evt.total) + " (" + pct + "%)";
+            }
+          };
+
+          xhr.onload = function () {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              try {
+                resolve(JSON.parse(xhr.responseText));
+              } catch (err) {
+                reject(new Error("Invalid upload response from GitHub"));
+              }
+            } else {
+              reject(new Error("Upload failed (HTTP " + xhr.status + "): " + xhr.responseText.slice(0, 140)));
+            }
+          };
+
+          xhr.onerror = function () {
+            reject(new Error("Network error while uploading large file."));
+          };
+
+          xhr.send(file);
+        });
+
+        $("uploadStatusMeta").textContent = "Saving encrypted vault entry...";
+        var kind = file.type.startsWith("image/") ? "image" :
+                   file.type.startsWith("video/") ? "video" :
+                   file.type.startsWith("audio/") ? "audio" : "media";
+
+        var metaRes = await apiCall({
+          action: "media_save_meta",
+          title: file.name,
+          lang: kind,
+          assetId: uploadedAsset.id,
+          assetName: initRes.safeAssetName,
+          mimeType: file.type || "application/octet-stream",
+          fileSize: file.size
+        });
+
+        allDocs = [metaRes.doc].concat(allDocs);
+        renderList();
+        toast("Saved " + file.name + "!");
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        $("uploadStatusCard").classList.add("hidden");
+        $("uploadProgressFill").style.width = "0%";
+      }
     };
 
     // DIRECT DOWNLOAD FROM EDITOR
@@ -399,27 +537,98 @@
       toast("Synced!");
     };
 
+    async function downloadMediaAsset(item) {
+      toast("Preparing download...");
+      try {
+        var res = await apiCall({ action: "media_get_url", assetId: item.assetId });
+        var a = document.createElement("a");
+        a.href = res.url;
+        a.download = item.title || "download";
+        a.target = "_blank";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch (e) {
+        showError(e.message);
+      }
+    }
+
+    async function openItemInQuickView(item) {
+      activeDoc = item;
+      $("qvTitle").textContent = item.title || "Untitled";
+      switchPage("Quick");
+
+      if (!item.isMedia) {
+        $("qvMeta").textContent = item.lang || "text";
+        $("qvCopyBtn").classList.remove("hidden");
+        $("qvEditBtn").classList.remove("hidden");
+        $("qvMediaContainer").classList.add("hidden");
+        $("qvMediaContainer").innerHTML = "";
+        $("qvCode").classList.remove("hidden");
+        $("qvCode").textContent = item.code || "";
+        return;
+      }
+
+      var kind = classifyMediaKind(item);
+      $("qvMeta").textContent = kind.toUpperCase() + " • " + formatBytes(item.fileSize);
+      $("qvCopyBtn").classList.add("hidden");
+      $("qvEditBtn").classList.add("hidden");
+      $("qvCode").classList.add("hidden");
+      $("qvMediaContainer").classList.remove("hidden");
+      $("qvMediaContainer").innerHTML = '<div style="color:var(--muted); padding:12px 0;">Loading media preview...</div>';
+
+      try {
+        var res = await apiCall({ action: "media_get_url", assetId: item.assetId });
+        var mediaUrl = res.url;
+        if (kind === "image") {
+          $("qvMediaContainer").innerHTML = '<img class="media-preview" src="' + esc(mediaUrl) + '" alt="' + esc(item.title) + '" />';
+        } else if (kind === "video") {
+          $("qvMediaContainer").innerHTML = '<video class="media-preview" controls playsinline src="' + esc(mediaUrl) + '"></video>';
+        } else if (kind === "audio") {
+          $("qvMediaContainer").innerHTML = '<audio controls style="width:100%; margin-top:10px;" src="' + esc(mediaUrl) + '"></audio>';
+        } else {
+          $("qvMediaContainer").innerHTML = '<div style="padding:12px; background:#f1f5f9; border-radius:8px; margin-top:8px;">Binary file (' + formatBytes(item.fileSize) + '). Tap <strong>Download to Phone</strong> above to save it.</div>';
+        }
+      } catch (e) {
+        $("qvMediaContainer").innerHTML = '<div class="error-banner">' + esc(e.message) + '</div>';
+      }
+    }
+
     function renderList() {
       var term = $("searchInput").value.toLowerCase();
       var filtered = allDocs.filter(function (d) {
-        return (d.title || "").toLowerCase().indexOf(term) !== -1 ||
-               (d.code || "").toLowerCase().indexOf(term) !== -1;
+        var matchesText = (d.title || "").toLowerCase().indexOf(term) !== -1 ||
+                          (d.code || "").toLowerCase().indexOf(term) !== -1;
+        if (!matchesText) return false;
+        if (currentFilter === "all") return true;
+        return classifyMediaKind(d) === currentFilter;
       });
+
       if (!filtered.length) {
-        $("docList").innerHTML = '<div class="card" style="color:var(--muted);">No documents saved yet. Tap "+ Import File" or "Code &amp; Flash" to add one.</div>';
+        $("docList").innerHTML = '<div class="card" style="color:var(--muted);">No matching items found. Tap "+ Upload File / Media" to add photos, videos, audio, or code.</div>';
         return;
       }
+
       $("docList").innerHTML = filtered.map(function (d) {
-        return '<div class="card">' +
-          '<div class="doc-title">' + esc(d.title || "Untitled") + '</div>' +
-          '<div class="doc-meta">' + esc(d.lang || "text") + '</div>' +
-          '<div class="row">' +
-            '<button type="button" class="btn btn-primary" data-copy="' + d.id + '">Copy</button>' +
+        var kind = classifyMediaKind(d);
+        var metaText = d.isMedia
+          ? (kind.toUpperCase() + " • " + formatBytes(d.fileSize))
+          : esc(d.lang || "text");
+
+        var buttonsHtml = d.isMedia
+          ? '<button type="button" class="btn btn-primary" data-view="' + d.id + '">Preview / Play</button>' +
+            '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
+            '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>'
+          : '<button type="button" class="btn btn-primary" data-copy="' + d.id + '">Copy</button>' +
             '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
             '<button type="button" class="btn btn-outline" data-view="' + d.id + '">Open</button>' +
             '<button type="button" class="btn btn-outline" data-edit="' + d.id + '">Edit / Flash</button>' +
-            '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>' +
-          '</div>' +
+            '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>';
+
+        return '<div class="card">' +
+          '<div class="doc-title">' + esc(d.title || "Untitled") + '</div>' +
+          '<div class="doc-meta">' + metaText + '</div>' +
+          '<div class="row">' + buttonsHtml + '</div>' +
         '</div>';
       }).join("");
 
@@ -429,20 +638,18 @@
           navigator.clipboard.writeText(item.code || "");
           toast("Copied!");
         };
-      });
+        });
       $("docList").querySelectorAll("[data-dl]").forEach(function (b) {
         b.onclick = function () {
           var item = allDocs.find(function (x) { return x.id === b.dataset.dl; });
-          downloadTextFile(item.title, item.lang, item.code);
+          if (item.isMedia) downloadMediaAsset(item);
+          else downloadTextFile(item.title, item.lang, item.code);
         };
       });
       $("docList").querySelectorAll("[data-view]").forEach(function (b) {
         b.onclick = function () {
-          activeDoc = allDocs.find(function (x) { return x.id === b.dataset.view; });
-          $("qvTitle").textContent = activeDoc.title || "Untitled";
-          $("qvMeta").textContent = activeDoc.lang || "text";
-          $("qvCode").textContent = activeDoc.code || "";
-          switchPage("Quick");
+          var item = allDocs.find(function (x) { return x.id === b.dataset.view; });
+          openItemInQuickView(item);
         };
       });
       $("docList").querySelectorAll("[data-edit]").forEach(function (b) {
@@ -457,7 +664,7 @@
       });
       $("docList").querySelectorAll("[data-del]").forEach(function (b) {
         b.onclick = async function () {
-          if (!confirm("Delete this document?")) return;
+          if (!confirm("Delete this item permanently?")) return;
           try {
             await apiCall({ action: "delete", id: b.dataset.del });
             toast("Deleted");
@@ -501,16 +708,17 @@
     };
 
     $("qvCopyBtn").onclick = function () {
-      if (!activeDoc) return;
+      if (!activeDoc || activeDoc.isMedia) return;
       navigator.clipboard.writeText(activeDoc.code || "");
       toast("Copied!");
     };
     $("qvDownloadBtn").onclick = function () {
       if (!activeDoc) return;
-      downloadTextFile(activeDoc.title, activeDoc.lang, activeDoc.code);
+      if (activeDoc.isMedia) downloadMediaAsset(activeDoc);
+      else downloadTextFile(activeDoc.title, activeDoc.lang, activeDoc.code);
     };
     $("qvEditBtn").onclick = function () {
-      if (!activeDoc) return;
+      if (!activeDoc || activeDoc.isMedia) return;
       editingId = activeDoc.id;
       $("docTitle").value = activeDoc.title || "";
       $("docLang").value = activeDoc.lang || "cpp";
