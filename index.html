@@ -203,6 +203,7 @@
           <div class="row" style="margin-bottom:12px;">
             <button id="qvCopyBtn" type="button" class="btn btn-primary">Copy Code</button>
             <button id="qvDownloadBtn" type="button" class="btn btn-success">Download to Phone</button>
+            <button id="qvRenameBtn" type="button" class="btn btn-outline">Rename</button>
             <button id="qvEditBtn" type="button" class="btn btn-outline">Edit</button>
           </div>
           <div id="qvMediaContainer" class="hidden"></div>
@@ -376,6 +377,7 @@
       });
     }
     $("tabVault").onclick = function () { switchPage("Vault"); };
+    $("tabEditor").onclick = function () { switchPage("Vault"); };
     $("tabEditor").onclick = function () { switchPage("Editor"); };
     $("tabSerial").onclick = function () { switchPage("Serial"); };
     $("tabQuick").onclick = function () { switchPage("Quick"); };
@@ -418,88 +420,127 @@
         return;
       }
 
-      if (file.size > 95 * 1024 * 1024) {
-        showError("File is larger than 95 MB (GitHub repository file limit is 100 MB).");
+      if (file.size > 2 * 1024 * 1024 * 1024) {
+        showError("File exceeds GitHub's 2 GB maximum file size.");
         return;
       }
 
-      // Direct CORS-enabled upload to api.github.com (bypasses Vercel 4.5MB limit!)
       switchPage("Vault");
       $("uploadStatusCard").classList.remove("hidden");
       $("uploadStatusTitle").textContent = "Uploading " + file.name + " (" + formatBytes(file.size) + ")";
       $("uploadProgressFill").style.width = "5%";
-      $("uploadStatusMeta").textContent = "Preparing file for direct cloud upload...";
+      $("uploadStatusMeta").textContent = "Preparing cloud storage...";
 
       try {
         var initRes = await apiCall({
           action: "media_upload_init",
-          assetName: file.name
+          assetName: file.name,
+          fileSize: file.size
         });
 
-        var base64Content = await fileToBase64(file, function (pct) {
-          $("uploadProgressFill").style.width = pct + "%";
-          $("uploadStatusMeta").textContent = "Encoding file (" + pct + "%)...";
-        });
-
-        var putPayload = JSON.stringify({
-          message: "Upload media " + file.name,
-          branch: initRes.branch,
-          content: base64Content
-        });
-
-        var ghResult = await new Promise(function (resolve, reject) {
-          var xhr = new XMLHttpRequest();
-          xhr.open("PUT", initRes.apiUrl, true);
-          xhr.setRequestHeader("Authorization", "Bearer " + initRes.token);
-          xhr.setRequestHeader("Content-Type", "application/json");
-          xhr.setRequestHeader("Accept", "application/vnd.github+json");
-
-          xhr.upload.onprogress = function (evt) {
-            if (evt.lengthComputable) {
-              var uploadPct = 35 + Math.round((evt.loaded / evt.total) * 60);
-              $("uploadProgressFill").style.width = uploadPct + "%";
-              $("uploadStatusMeta").textContent = "Uploading to GitHub Vault (" + uploadPct + "%)...";
-            }
-          };
-
-          xhr.onload = function () {
-            if (xhr.status >= 200 && xhr.status < 300) {
-              try {
-                resolve(JSON.parse(xhr.responseText));
-              } catch (err) {
-                reject(new Error("Invalid response from GitHub"));
-              }
-            } else {
-              reject(new Error("GitHub upload error (HTTP " + xhr.status + "): " + xhr.responseText.slice(0, 140)));
-            }
-          };
-
-          xhr.onerror = function () {
-            reject(new Error("Connection interrupted during upload. Check mobile data/Wi-Fi and retry."));
-          };
-
-          xhr.send(putPayload);
-        });
-
-        $("uploadProgressFill").style.width = "98%";
-        $("uploadStatusMeta").textContent = "Saving vault index...";
         var kind = file.type.startsWith("image/") ? "image" :
                    file.type.startsWith("video/") ? "video" :
                    file.type.startsWith("audio/") ? "audio" : "media";
 
-        var metaRes = await apiCall({
+        // ROUTE A: <= 95 MB -> Direct CORS upload to api.github.com Contents API
+        if (initRes.storageMode === "contents") {
+          var base64Content = await fileToBase64(file, function (pct) {
+            $("uploadProgressFill").style.width = pct + "%";
+            $("uploadStatusMeta").textContent = "Encoding file (" + pct + "%)...";
+          });
+
+          var putPayload = JSON.stringify({
+            message: "Upload media " + file.name,
+            branch: initRes.branch,
+            content: base64Content
+          });
+
+          var ghResult = await new Promise(function (resolve, reject) {
+            var xhr = new XMLHttpRequest();
+            xhr.open("PUT", initRes.apiUrl, true);
+            xhr.setRequestHeader("Authorization", "Bearer " + initRes.token);
+            xhr.setRequestHeader("Content-Type", "application/json");
+            xhr.setRequestHeader("Accept", "application/vnd.github+json");
+
+            xhr.upload.onprogress = function (evt) {
+              if (evt.lengthComputable) {
+                var uploadPct = 35 + Math.round((evt.loaded / evt.total) * 60);
+                $("uploadProgressFill").style.width = uploadPct + "%";
+                $("uploadStatusMeta").textContent = "Uploading to GitHub Vault (" + uploadPct + "%)...";
+              }
+            };
+
+            xhr.onload = function () {
+              if (xhr.status >= 200 && xhr.status < 300) {
+                try { resolve(JSON.parse(xhr.responseText)); }
+                catch (err) { reject(new Error("Invalid response from GitHub")); }
+              } else {
+                reject(new Error("GitHub upload error (HTTP " + xhr.status + "): " + xhr.responseText.slice(0, 140)));
+              }
+            };
+
+            xhr.onerror = function () {
+              reject(new Error("Connection interrupted during upload. Check network and retry."));
+            };
+
+            xhr.send(putPayload);
+          });
+
+          $("uploadProgressFill").style.width = "98%";
+          $("uploadStatusMeta").textContent = "Saving vault index...";
+          var metaRes = await apiCall({
+            action: "media_save_meta",
+            storageMode: "contents",
+            title: file.name,
+            lang: kind,
+            mediaPath: initRes.mediaPath,
+            mediaSha: (ghResult.content && ghResult.content.sha) || "",
+            mimeType: file.type || "application/octet-stream",
+            fileSize: file.size
+          });
+
+          allDocs = [metaRes.doc].concat(allDocs);
+          renderList();
+          toast("Saved " + file.name + "!");
+          return;
+        }
+
+        // ROUTE B: > 95 MB (up to 2 GB) -> Direct stream to GitHub Releases
+        $("uploadProgressFill").style.width = "20%";
+        $("uploadStatusMeta").textContent = "Streaming large file (" + formatBytes(file.size) + ") to GitHub Releases...";
+
+        await fetch(initRes.uploadUrl, {
+          method: "POST",
+          mode: "no-cors",
+          headers: {
+            Authorization: "Bearer " + initRes.token,
+            "Content-Type": file.type || "application/octet-stream"
+          },
+          body: file
+        });
+
+        $("uploadProgressFill").style.width = "85%";
+        $("uploadStatusMeta").textContent = "Verifying uploaded large asset on GitHub...";
+        await new Promise(function (r) { setTimeout(r, 2500); });
+
+        var lookupRes = await apiCall({
+          action: "media_release_lookup",
+          assetName: initRes.safeName
+        });
+
+        var releaseMetaRes = await apiCall({
           action: "media_save_meta",
+          storageMode: "release",
           title: file.name,
           lang: kind,
-          mediaPath: initRes.mediaPath,
-          mediaSha: (ghResult.content && ghResult.content.sha) || "",
+          assetId: lookupRes.assetId,
           mimeType: file.type || "application/octet-stream",
           fileSize: file.size
         });
 
-        allDocs = [metaRes.doc].concat(allDocs);
+        allDocs = [releaseMetaRes.doc].concat(allDocs);
         renderList();
-        toast("Saved " + file.name + "!");
+        toast("Saved large file " + file.name + "!");
       } catch (err) {
         showError(err.message);
       } finally {
@@ -513,6 +554,29 @@
       if (!codeVal.trim()) return toast("Nothing to download!");
       downloadTextFile($("docTitle").value, $("docLang").value, codeVal);
     };
+
+    async function renameItemPrompt(item) {
+      var currentName = item.title || "Untitled";
+      var proposed = prompt("Enter new file name:", currentName);
+      if (!proposed || proposed.trim() === "" || proposed.trim() === currentName) return;
+
+      toast("Renaming...");
+      try {
+        var res = await apiCall({
+          action: "rename",
+          id: item.id,
+          newTitle: proposed.trim()
+        });
+        item.title = res.title;
+        if (activeDoc && activeDoc.id === item.id) {
+          $("qvTitle").textContent = res.title;
+        }
+        renderList();
+        toast("Renamed to " + res.title);
+      } catch (e) {
+        showError(e.message);
+      }
+    }
 
     async function unlockAndLoad(codeInput) {
       showAuthError("");
@@ -570,8 +634,18 @@
       toast("Synced!");
     };
 
-    async function fetchMediaBlobUrl(item) {
-      var info = await apiCall({ action: "media_get_url", mediaPath: item.mediaPath });
+    async function fetchMediaPlayableUrl(item) {
+      var info = await apiCall({
+        action: "media_get_url",
+        storageMode: item.storageMode || "contents",
+        mediaPath: item.mediaPath,
+        assetId: item.assetId
+      });
+
+      if (info.storageMode === "release" && info.signedUrl) {
+        return { url: info.signedUrl, revoke: false };
+      }
+
       var resp = await fetch(info.apiUrl, {
         headers: {
           Authorization: "Bearer " + info.token,
@@ -581,20 +655,23 @@
       if (!resp.ok) throw new Error("Failed to load file from GitHub (HTTP " + resp.status + ")");
       var rawBlob = await resp.blob();
       var typedBlob = new Blob([rawBlob], { type: item.mimeType || "application/octet-stream" });
-      return URL.createObjectURL(typedBlob);
+      return { url: URL.createObjectURL(typedBlob), revoke: true };
     }
 
     async function downloadMediaAsset(item) {
       toast("Downloading " + (item.title || "file") + "...");
       try {
-        var blobUrl = await fetchMediaBlobUrl(item);
+        var mediaObj = await fetchMediaPlayableUrl(item);
         var a = document.createElement("a");
-        a.href = blobUrl;
+        a.href = mediaObj.url;
         a.download = item.title || "download";
+        if (!mediaObj.revoke) a.target = "_blank";
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 2000);
+        if (mediaObj.revoke) {
+          setTimeout(function () { URL.revokeObjectURL(mediaObj.url); }, 2000);
+        }
         toast("Downloaded!");
       } catch (e) {
         showError(e.message);
@@ -626,13 +703,14 @@
       $("qvMediaContainer").innerHTML = '<div style="color:var(--muted); padding:12px 0;">Loading media preview...</div>';
 
       try {
-        var blobUrl = await fetchMediaBlobUrl(item);
+        var mediaObj = await fetchMediaPlayableUrl(item);
+        var mediaUrl = mediaObj.url;
         if (kind === "image") {
-          $("qvMediaContainer").innerHTML = '<img class="media-preview" src="' + blobUrl + '" alt="' + esc(item.title) + '" />';
+          $("qvMediaContainer").innerHTML = '<img class="media-preview" src="' + mediaUrl + '" alt="' + esc(item.title) + '" />';
         } else if (kind === "video") {
-          $("qvMediaContainer").innerHTML = '<video class="media-preview" controls playsinline src="' + blobUrl + '"></video>';
+          $("qvMediaContainer").innerHTML = '<video class="media-preview" controls playsinline src="' + mediaUrl + '"></video>';
         } else if (kind === "audio") {
-          $("qvMediaContainer").innerHTML = '<audio controls style="width:100%; margin-top:10px;" src="' + blobUrl + '"></audio>';
+          $("qvMediaContainer").innerHTML = '<audio controls style="width:100%; margin-top:10px;" src="' + mediaUrl + '"></audio>';
         } else {
           $("qvMediaContainer").innerHTML = '<div style="padding:12px; background:#f1f5f9; border-radius:8px; margin-top:8px;">Binary file (' + formatBytes(item.fileSize) + '). Tap <strong>Download to Phone</strong> above to save it.</div>';
         }
@@ -665,9 +743,11 @@
         var buttonsHtml = d.isMedia
           ? '<button type="button" class="btn btn-primary" data-view="' + d.id + '">Preview / Play</button>' +
             '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
+            '<button type="button" class="btn btn-outline" data-rename="' + d.id + '">Rename</button>' +
             '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>'
           : '<button type="button" class="btn btn-primary" data-copy="' + d.id + '">Copy</button>' +
             '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
+            '<button type="button" class="btn btn-outline" data-rename="' + d.id + '">Rename</button>' +
             '<button type="button" class="btn btn-outline" data-view="' + d.id + '">Open</button>' +
             '<button type="button" class="btn btn-outline" data-edit="' + d.id + '">Edit / Flash</button>' +
             '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>';
@@ -691,6 +771,12 @@
           var item = allDocs.find(function (x) { return x.id === b.dataset.dl; });
           if (item.isMedia) downloadMediaAsset(item);
           else downloadTextFile(item.title, item.lang, item.code);
+        };
+      });
+      $("docList").querySelectorAll("[data-rename]").forEach(function (b) {
+        b.onclick = function () {
+          var item = allDocs.find(function (x) { return x.id === b.dataset.rename; });
+          if (item) renameItemPrompt(item);
         };
       });
       $("docList").querySelectorAll("[data-view]").forEach(function (b) {
@@ -763,6 +849,10 @@
       if (!activeDoc) return;
       if (activeDoc.isMedia) downloadMediaAsset(activeDoc);
       else downloadTextFile(activeDoc.title, activeDoc.lang, activeDoc.code);
+    };
+    $("qvRenameBtn").onclick = function () {
+      if (!activeDoc) return;
+      renameItemPrompt(activeDoc);
     };
     $("qvEditBtn").onclick = function () {
       if (!activeDoc || activeDoc.isMedia) return;
