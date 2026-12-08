@@ -76,87 +76,14 @@ function extractFileFromZip(zipBuf, targetSuffix) {
   return null;
 }
 
-async function getOrCreateMediaRelease(owner, repo, branch, headers) {
-  const tag = 'vault-media-storage';
-  const getResp = await fetch(
-    `https://api.github.com/repos/${owner}/${repo}/releases/tags/${tag}?t=${Date.now()}`,
-    { headers, cache: 'no-store' }
-  );
-  if (getResp.ok) {
-    return await getResp.json();
-  }
-
-  const createResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      tag_name: tag,
-      target_commitish: branch,
-      name: 'CodeVault Media Storage',
-      body: 'Private binary storage for CodeVault images, videos, audio, and large files.',
-      draft: false,
-      prerelease: true
-    })
-  });
-  if (!createResp.ok) {
-    throw new Error('Could not initialize media storage release: ' + (await createResp.text()));
-  }
-  return await createResp.json();
-}
-
 export default async function handler(req, res) {
-  // Handle GET streaming proxy for downloading/playing media assets
-  if (req.method === 'GET') {
-    const { passcode, assetId } = req.query || {};
-    const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
-    if (!expectedPass || !passcode || String(passcode).trim() !== expectedPass) {
-      return res.status(401).send('Unauthorized');
-    }
-    const owner = (process.env.GITHUB_OWNER || '').trim();
-    const repo = (process.env.GITHUB_REPO || '').trim();
-    const token = (process.env.GITHUB_TOKEN || '').trim();
-
-    try {
-      const assetResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/releases/assets/${assetId}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/octet-stream',
-            'X-GitHub-Api-Version': '2022-11-28'
-          },
-          redirect: 'manual'
-        }
-      );
-
-      let fileResp;
-      if (assetResp.status >= 300 && assetResp.status < 400) {
-        const location = assetResp.headers.get('location');
-        if (!location) return res.status(502).send('Missing redirect location');
-        fileResp = await fetch(location);
-      } else if (assetResp.ok) {
-        fileResp = assetResp;
-      } else {
-        return res.status(assetResp.status).send('Asset fetch failed');
-      }
-
-      const contentType = fileResp.headers.get('content-type') || 'application/octet-stream';
-      const buf = Buffer.from(await fileResp.arrayBuffer());
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'private, max-age=3600');
-      return res.status(200).send(buf);
-    } catch (e) {
-      return res.status(500).send(e.message);
-    }
-  }
-
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
   const {
     passcode, action, id, title, lang, code, board, libraries, runId,
-    assetName, mimeType, fileSize, assetId
+    assetName, mimeType, fileSize, mediaPath, mediaSha
   } = req.body || {};
 
   const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
@@ -258,16 +185,17 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId });
     }
 
-    // 2B. PREPARE DIRECT LARGE MEDIA UPLOAD (UP TO 2GB VIA GITHUB RELEASES)
+    // 2B. PREPARE DIRECT CORS-ENABLED UPLOAD TO api.github.com (BYPASSES VERCEL 4.5MB LIMIT)
     if (action === 'media_upload_init') {
-      const release = await getOrCreateMediaRelease(owner, repo, branch, headers);
-      const safeAssetName = `${Date.now()}_${(assetName || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-      const uploadBase = release.upload_url.replace(/\{.*$/, '');
+      const safeName = `${Date.now()}_${(assetName || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const targetPath = `vault_media/${safeName}`;
       return res.status(200).json({
         ok: true,
-        uploadUrl: `${uploadBase}?name=${encodeURIComponent(safeAssetName)}`,
+        apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${targetPath}`,
+        branch,
         token,
-        safeAssetName
+        mediaPath: targetPath,
+        safeName
       });
     }
 
@@ -279,8 +207,8 @@ export default async function handler(req, res) {
         title: title || assetName || 'Media File',
         lang: lang || 'media',
         isMedia: true,
-        assetId: assetId,
-        assetName: assetName || '',
+        mediaPath: mediaPath || '',
+        mediaSha: mediaSha || '',
         mimeType: mimeType || 'application/octet-stream',
         fileSize: fileSize || 0,
         updatedAt: Date.now()
@@ -298,30 +226,16 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId, doc: { ...payload, id: docId } });
     }
 
-    // 2D. GET DIRECT SIGNED DOWNLOAD URL FOR LARGE VIDEO/AUDIO PLAYBACK & DOWNLOAD
+    // 2D. PROVIDE DIRECT CORS-ENABLED DOWNLOAD URL FROM api.github.com
     if (action === 'media_get_url') {
-      const assetResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/releases/assets/${assetId}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/octet-stream',
-            'X-GitHub-Api-Version': '2022-11-28'
-          },
-          redirect: 'manual'
-        }
-      );
-      if (assetResp.status >= 300 && assetResp.status < 400) {
-        const signedUrl = assetResp.headers.get('location');
-        return res.status(200).json({ ok: true, url: signedUrl });
-      }
       return res.status(200).json({
         ok: true,
-        url: `/api/vault?passcode=${encodeURIComponent(expectedPass)}&assetId=${encodeURIComponent(assetId)}`
+        apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${mediaPath}?ref=${branch}`,
+        token
       });
     }
 
-    // 3. DELETE DOCUMENT (AND RELEASE ASSET IF MEDIA)
+    // 3. DELETE DOCUMENT (AND MEDIA FILE IF PRESENT)
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
       const check = await fetch(
@@ -333,11 +247,25 @@ export default async function handler(req, res) {
 
       try {
         const parsed = JSON.parse(Buffer.from(existing.content, 'base64').toString('utf8'));
-        if (parsed.isMedia && parsed.assetId) {
-          await fetch(
-            `https://api.github.com/repos/${owner}/${repo}/releases/assets/${parsed.assetId}`,
-            { method: 'DELETE', headers }
-          );
+        if (parsed.isMedia && parsed.mediaPath) {
+          let shaToDelete = parsed.mediaSha;
+          if (!shaToDelete) {
+            const mCheck = await fetch(
+              `https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}?ref=${branch}`,
+              { headers }
+            );
+            if (mCheck.ok) {
+              const mInfo = await mCheck.json();
+              shaToDelete = mInfo.sha;
+            }
+          }
+          if (shaToDelete) {
+            await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}`, {
+              method: 'DELETE',
+              headers,
+              body: JSON.stringify({ message: `Delete media ${parsed.title}`, branch, sha: shaToDelete })
+            });
+          }
         }
       } catch {}
 
@@ -448,5 +376,5 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-        }
-                      
+  }
+          
