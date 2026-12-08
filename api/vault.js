@@ -1,6 +1,12 @@
 import zlib from 'zlib';
 import crypto from 'crypto';
 
+export const config = {
+  api: {
+    bodyParser: false
+  }
+};
+
 function getAesKey(passcode) {
   return crypto.createHash('sha256').update(String(passcode)).digest();
 }
@@ -32,6 +38,15 @@ function decryptText(storedText, passcode) {
   } catch {
     return text;
   }
+}
+
+function readRawBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
 }
 
 function extractFileFromZip(zipBuf, targetSuffix) {
@@ -77,29 +92,13 @@ function extractFileFromZip(zipBuf, targetSuffix) {
 }
 
 export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  const {
-    passcode, action, id, title, lang, code, board, libraries, runId,
-    assetName, mimeType, fileSize, mediaPath, mediaSha
-  } = req.body || {};
-
   const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
-  if (!expectedPass) {
-    return res.status(500).json({ error: 'VAULT_PASSCODE is not set in Vercel Environment Variables.' });
-  }
-  if (!passcode || String(passcode).trim() !== expectedPass) {
-    return res.status(401).json({ error: 'Wrong password! Please check and try again.' });
-  }
-
   const owner = (process.env.GITHUB_OWNER || '').trim();
   const repo = (process.env.GITHUB_REPO || '').trim();
   const token = (process.env.GITHUB_TOKEN || '').trim();
 
-  if (!owner || !repo || !token) {
-    return res.status(500).json({ error: 'Missing GITHUB_OWNER, GITHUB_REPO, or GITHUB_TOKEN in Vercel.' });
+  if (!expectedPass || !owner || !repo || !token) {
+    return res.status(500).json({ error: 'Missing Vercel Environment Variables.' });
   }
 
   const headers = {
@@ -116,13 +115,79 @@ export default async function handler(req, res) {
     });
     if (!repoInfoResp.ok) {
       return res.status(repoInfoResp.status).json({
-        error: `Cannot access github.com/${owner}/${repo} (HTTP ${repoInfoResp.status}). Check Vercel variables & token.`
+        error: `Cannot access github.com/${owner}/${repo} (HTTP ${repoInfoResp.status}).`
       });
     }
     const repoInfo = await repoInfoResp.json();
     const branch = repoInfo.default_branch || 'main';
 
-    // 1. LIST & DECRYPT ALL SAVED DOCUMENTS + MEDIA METADATA
+    // STREAMING MEDIA DOWNLOAD / PLAYBACK (GET)
+    if (req.method === 'GET') {
+      const { passcode, assetId, mime } = req.query || {};
+      if (!passcode || String(passcode).trim() !== expectedPass) {
+        return res.status(401).send('Unauthorized');
+      }
+      const mediaPath = decodeURIComponent(String(assetId || ''));
+      const rawResp = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${mediaPath}?ref=${branch}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github.raw+json',
+            'X-GitHub-Api-Version': '2022-11-28'
+          }
+        }
+      );
+      if (!rawResp.ok) return res.status(rawResp.status).send('Media not found');
+      const buf = Buffer.from(await rawResp.arrayBuffer());
+      res.setHeader('Content-Type', mime || rawResp.headers.get('content-type') || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      return res.status(200).send(buf);
+    }
+
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
+
+    // DIRECT BINARY STREAM UPLOAD FROM EXISTING index.html (POST ?action=media_stream)
+    if (req.query && req.query.action === 'media_stream') {
+      const qPass = String(req.query.passcode || '').trim();
+      if (qPass !== expectedPass) {
+        return res.status(401).json({ error: 'Unauthorized upload' });
+      }
+      const mediaPath = decodeURIComponent(String(req.query.mediaPath || ''));
+      const rawBuf = await readRawBody(req);
+      if (!rawBuf.length) {
+        return res.status(400).json({ error: 'Empty file uploaded' });
+      }
+
+      const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${mediaPath}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          message: `Upload ${mediaPath}`,
+          branch,
+          content: rawBuf.toString('base64')
+        })
+      });
+      if (!putResp.ok) {
+        return res.status(putResp.status).json({ error: await putResp.text() });
+      }
+      return res.status(200).json({ id: mediaPath });
+    }
+
+    // STANDARD JSON API CALLS
+    const rawJsonBuf = await readRawBody(req);
+    const body = rawJsonBuf.length ? JSON.parse(rawJsonBuf.toString('utf8')) : {};
+    const {
+      passcode, action, id, title, lang, code, board, libraries, runId,
+      assetName, mimeType, fileSize, assetId
+    } = body;
+
+    if (!passcode || String(passcode).trim() !== expectedPass) {
+      return res.status(401).json({ error: 'Wrong password! Please check and try again.' });
+    }
+
     if (action === 'list') {
       const r = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/contents/vault_docs?ref=${branch}&t=${Date.now()}`,
@@ -151,7 +216,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ docs });
     }
 
-    // 2. ENCRYPT & SAVE OR UPDATE TEXT/CODE DOCUMENT
     if (action === 'save') {
       const docId = id || `doc_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
@@ -185,21 +249,17 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId });
     }
 
-    // 2B. PREPARE DIRECT CORS-ENABLED UPLOAD TO api.github.com (BYPASSES VERCEL 4.5MB LIMIT)
     if (action === 'media_upload_init') {
-      const safeName = `${Date.now()}_${(assetName || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-      const targetPath = `vault_media/${safeName}`;
+      const safeAssetName = `${Date.now()}_${(assetName || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const mediaPath = `vault_media/${safeAssetName}`;
       return res.status(200).json({
         ok: true,
-        apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${targetPath}`,
-        branch,
-        token,
-        mediaPath: targetPath,
-        safeName
+        uploadUrl: `/api/vault?action=media_stream&passcode=${encodeURIComponent(expectedPass)}&mediaPath=${encodeURIComponent(mediaPath)}`,
+        token: 'same-origin',
+        safeAssetName
       });
     }
 
-    // 2C. SAVE MEDIA METADATA RECORD IN VAULT_DOCS
     if (action === 'media_save_meta') {
       const docId = `media_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
@@ -207,8 +267,8 @@ export default async function handler(req, res) {
         title: title || assetName || 'Media File',
         lang: lang || 'media',
         isMedia: true,
-        mediaPath: mediaPath || '',
-        mediaSha: mediaSha || '',
+        assetId: assetId,
+        assetName: assetName || '',
         mimeType: mimeType || 'application/octet-stream',
         fileSize: fileSize || 0,
         updatedAt: Date.now()
@@ -226,16 +286,13 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId, doc: { ...payload, id: docId } });
     }
 
-    // 2D. PROVIDE DIRECT CORS-ENABLED DOWNLOAD URL FROM api.github.com
     if (action === 'media_get_url') {
       return res.status(200).json({
         ok: true,
-        apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${mediaPath}?ref=${branch}`,
-        token
+        url: `/api/vault?passcode=${encodeURIComponent(expectedPass)}&assetId=${encodeURIComponent(assetId)}`
       });
     }
 
-    // 3. DELETE DOCUMENT (AND MEDIA FILE IF PRESENT)
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
       const check = await fetch(
@@ -247,23 +304,17 @@ export default async function handler(req, res) {
 
       try {
         const parsed = JSON.parse(Buffer.from(existing.content, 'base64').toString('utf8'));
-        if (parsed.isMedia && parsed.mediaPath) {
-          let shaToDelete = parsed.mediaSha;
-          if (!shaToDelete) {
-            const mCheck = await fetch(
-              `https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}?ref=${branch}`,
-              { headers }
-            );
-            if (mCheck.ok) {
-              const mInfo = await mCheck.json();
-              shaToDelete = mInfo.sha;
-            }
-          }
-          if (shaToDelete) {
-            await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}`, {
+        if (parsed.isMedia && parsed.assetId) {
+          const mCheck = await fetch(
+            `https://api.github.com/repos/${owner}/${repo}/contents/${parsed.assetId}?ref=${branch}`,
+            { headers }
+          );
+          if (mCheck.ok) {
+            const mInfo = await mCheck.json();
+            await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${parsed.assetId}`, {
               method: 'DELETE',
               headers,
-              body: JSON.stringify({ message: `Delete media ${parsed.title}`, branch, sha: shaToDelete })
+              body: JSON.stringify({ message: `Delete ${parsed.title}`, branch, sha: mInfo.sha })
             });
           }
         }
@@ -278,7 +329,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
-    // 4. TRIGGER COMPILE ON GITHUB ACTIONS
     if (action === 'compile') {
       const safeName = (title || 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_');
       const ghResp = await fetch(
@@ -301,7 +351,6 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, startedAt: Date.now() });
     }
 
-    // 5. CHECK LATEST BUILD STATUS
     if (action === 'build_status') {
       const runsResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
@@ -319,7 +368,6 @@ export default async function handler(req, res) {
       });
     }
 
-    // 6. DOWNLOAD & EXTRACT MERGED + APP .BIN FROM GITHUB ARTIFACT
     if (action === 'get_bin') {
       const artResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}/artifacts?t=${Date.now()}`,
@@ -376,5 +424,5 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-    }
-    
+        }
+              
