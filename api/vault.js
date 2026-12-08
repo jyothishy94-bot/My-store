@@ -76,14 +76,38 @@ function extractFileFromZip(zipBuf, targetSuffix) {
   return null;
 }
 
+async function getOrCreateMediaRelease(owner, repo, branch, headers) {
+  const tag = 'vault-media-storage';
+  const getResp = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/releases/tags/${tag}?t=${Date.now()}`,
+    { headers, cache: 'no-store' }
+  );
+  if (getResp.ok) return await getResp.json();
+
+  const createResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      tag_name: tag,
+      target_commitish: branch,
+      name: 'CodeVault Large Media Storage',
+      body: 'Storage for CodeVault files larger than 95 MB.',
+      draft: false,
+      prerelease: true
+    })
+  });
+  if (!createResp.ok) throw new Error('Could not create GitHub Release storage: ' + (await createResp.text()));
+  return await createResp.json();
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
   const {
-    passcode, action, id, title, lang, code, board, libraries, runId,
-    assetName, mimeType, fileSize, mediaPath, mediaSha, assetId
+    passcode, action, id, title, newTitle, lang, code, board, libraries, runId,
+    assetName, mimeType, fileSize, mediaPath, mediaSha, assetId, storageMode
   } = req.body || {};
 
   const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
@@ -151,7 +175,41 @@ export default async function handler(req, res) {
       return res.status(200).json({ docs });
     }
 
-    // 2. ENCRYPT & SAVE OR UPDATE TEXT/CODE DOCUMENT
+    // 2. RENAME ANY DOCUMENT OR MEDIA FILE
+    if (action === 'rename') {
+      const cleanNew = String(newTitle || '').trim();
+      if (!cleanNew) return res.status(400).json({ error: 'New file name cannot be empty.' });
+
+      const path = `vault_docs/${id}.json`;
+      const check = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&t=${Date.now()}`,
+        { headers, cache: 'no-store' }
+      );
+      if (!check.ok) return res.status(404).json({ error: 'Item not found in vault.' });
+      const existing = await check.json();
+      const parsed = JSON.parse(Buffer.from(existing.content, 'base64').toString('utf8'));
+
+      const updatedPayload = {
+        ...parsed,
+        title: cleanNew,
+        updatedAt: Date.now()
+      };
+
+      const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          message: `Rename to ${cleanNew}`,
+          branch,
+          content: Buffer.from(JSON.stringify(updatedPayload, null, 2), 'utf8').toString('base64'),
+          sha: existing.sha
+        })
+      });
+      if (!putResp.ok) throw new Error(await putResp.text());
+      return res.status(200).json({ ok: true, id, title: cleanNew });
+    }
+
+    // 3. ENCRYPT & SAVE OR UPDATE TEXT/CODE DOCUMENT
     if (action === 'save') {
       const docId = id || `doc_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
@@ -185,12 +243,28 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId });
     }
 
-    // 2B. DIRECT CORS-ENABLED UPLOAD TO api.github.com (MATCHES CURRENT index.html)
+    // 4. PREPARE DIRECT MEDIA UPLOAD (CONTENTS API FOR <=95MB, RELEASES API FOR >95MB UP TO 2GB)
     if (action === 'media_upload_init') {
       const safeName = `${Date.now()}_${(assetName || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const sizeNum = Number(fileSize || 0);
+
+      if (sizeNum > 95 * 1024 * 1024) {
+        const release = await getOrCreateMediaRelease(owner, repo, branch, headers);
+        const uploadBase = release.upload_url.replace(/\{.*$/, '');
+        return res.status(200).json({
+          ok: true,
+          storageMode: 'release',
+          releaseId: release.id,
+          uploadUrl: `${uploadBase}?name=${encodeURIComponent(safeName)}`,
+          token,
+          safeName
+        });
+      }
+
       const targetPath = `vault_media/${safeName}`;
       return res.status(200).json({
         ok: true,
+        storageMode: 'contents',
         apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${targetPath}`,
         branch,
         token,
@@ -199,17 +273,34 @@ export default async function handler(req, res) {
       });
     }
 
-    // 2C. SAVE MEDIA METADATA RECORD IN VAULT_DOCS
+    // 4B. LOOK UP UPLOADED RELEASE ASSET ID BY NAME (AFTER >95MB UPLOAD)
+    if (action === 'media_release_lookup') {
+      const release = await getOrCreateMediaRelease(owner, repo, branch, headers);
+      const assetsResp = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/releases/${release.id}/assets?per_page=100&t=${Date.now()}`,
+        { headers, cache: 'no-store' }
+      );
+      if (!assetsResp.ok) throw new Error(await assetsResp.text());
+      const assets = await assetsResp.json();
+      const found = (Array.isArray(assets) ? assets : []).find((a) => a.name === assetName);
+      if (!found) {
+        return res.status(404).json({ error: 'Large file upload did not finish on GitHub Releases. Please retry.' });
+      }
+      return res.status(200).json({ ok: true, assetId: found.id });
+    }
+
+    // 5. SAVE MEDIA METADATA RECORD IN VAULT_DOCS
     if (action === 'media_save_meta') {
       const docId = `media_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
-      const resolvedPath = mediaPath || assetId || '';
       const payload = {
         title: title || assetName || 'Media File',
         lang: lang || 'media',
         isMedia: true,
-        mediaPath: resolvedPath,
+        storageMode: storageMode || 'contents',
+        mediaPath: mediaPath || '',
         mediaSha: mediaSha || '',
+        assetId: assetId || '',
         mimeType: mimeType || 'application/octet-stream',
         fileSize: fileSize || 0,
         updatedAt: Date.now()
@@ -227,17 +318,40 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId, doc: { ...payload, id: docId } });
     }
 
-    // 2D. PROVIDE DIRECT CORS-ENABLED DOWNLOAD URL FROM api.github.com
+    // 6. PROVIDE DIRECT DOWNLOAD URL (CONTENTS API OR SIGNED RELEASE ASSET URL)
     if (action === 'media_get_url') {
-      const resolvedPath = mediaPath || assetId || '';
+      if (storageMode === 'release' && assetId) {
+        const assetResp = await fetch(
+          `https://api.github.com/repos/${owner}/${repo}/releases/assets/${assetId}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/octet-stream',
+              'X-GitHub-Api-Version': '2022-11-28'
+            },
+            redirect: 'manual'
+          }
+        );
+        if (assetResp.status >= 300 && assetResp.status < 400) {
+          return res.status(200).json({
+            ok: true,
+            storageMode: 'release',
+            signedUrl: assetResp.headers.get('location')
+          });
+        }
+        throw new Error(`Could not get download link for large file (HTTP ${assetResp.status})`);
+      }
+
+      const resolvedPath = mediaPath || '';
       return res.status(200).json({
         ok: true,
+        storageMode: 'contents',
         apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${resolvedPath}?ref=${branch}`,
         token
       });
     }
 
-    // 3. DELETE DOCUMENT (AND MEDIA FILE IF PRESENT)
+    // 7. DELETE DOCUMENT OR MEDIA FILE
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
       const check = await fetch(
@@ -249,25 +363,31 @@ export default async function handler(req, res) {
 
       try {
         const parsed = JSON.parse(Buffer.from(existing.content, 'base64').toString('utf8'));
-        const targetMedia = parsed.mediaPath || parsed.assetId;
-        if (parsed.isMedia && targetMedia) {
-          let shaToDelete = parsed.mediaSha;
-          if (!shaToDelete) {
-            const mCheck = await fetch(
-              `https://api.github.com/repos/${owner}/${repo}/contents/${targetMedia}?ref=${branch}`,
-              { headers }
+        if (parsed.isMedia) {
+          if (parsed.storageMode === 'release' && parsed.assetId) {
+            await fetch(
+              `https://api.github.com/repos/${owner}/${repo}/releases/assets/${parsed.assetId}`,
+              { method: 'DELETE', headers }
             );
-            if (mCheck.ok) {
-              const mInfo = await mCheck.json();
-              shaToDelete = mInfo.sha;
+          } else if (parsed.mediaPath) {
+            let shaToDelete = parsed.mediaSha;
+            if (!shaToDelete) {
+              const mCheck = await fetch(
+                `https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}?ref=${branch}`,
+                { headers }
+              );
+              if (mCheck.ok) {
+                const mInfo = await mCheck.json();
+                shaToDelete = mInfo.sha;
+              }
             }
-          }
-          if (shaToDelete) {
-            await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${targetMedia}`, {
-              method: 'DELETE',
-              headers,
-              body: JSON.stringify({ message: `Delete media ${parsed.title}`, branch, sha: shaToDelete })
-            });
+            if (shaToDelete) {
+              await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}`, {
+                method: 'DELETE',
+                headers,
+                body: JSON.stringify({ message: `Delete media ${parsed.title}`, branch, sha: shaToDelete })
+              });
+            }
           }
         }
       } catch {}
@@ -281,7 +401,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true });
     }
 
-    // 4. TRIGGER COMPILE ON GITHUB ACTIONS
+    // 8. TRIGGER COMPILE ON GITHUB ACTIONS
     if (action === 'compile') {
       const safeName = (title || 'firmware').replace(/[^a-zA-Z0-9_-]/g, '_');
       const ghResp = await fetch(
@@ -304,7 +424,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, startedAt: Date.now() });
     }
 
-    // 5. CHECK LATEST BUILD STATUS
+    // 9. CHECK LATEST BUILD STATUS
     if (action === 'build_status') {
       const runsResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/workflows/compile.yml/runs?per_page=5&t=${Date.now()}`,
@@ -322,7 +442,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 6. DOWNLOAD & EXTRACT MERGED + APP .BIN FROM GITHUB ARTIFACT
+    // 10. DOWNLOAD & EXTRACT MERGED + APP .BIN FROM GITHUB ARTIFACT
     if (action === 'get_bin') {
       const artResp = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}/artifacts?t=${Date.now()}`,
@@ -379,5 +499,4 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-         }
-          
+        }
