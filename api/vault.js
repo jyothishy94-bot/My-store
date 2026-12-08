@@ -76,18 +76,93 @@ function extractFileFromZip(zipBuf, targetSuffix) {
   return null;
 }
 
+async function getOrCreateMediaRelease(owner, repo, branch, headers) {
+  const tag = 'vault-media-storage';
+  const getResp = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/releases/tags/${tag}?t=${Date.now()}`,
+    { headers, cache: 'no-store' }
+  );
+  if (getResp.ok) {
+    return await getResp.json();
+  }
+
+  const createResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      tag_name: tag,
+      target_commitish: branch,
+      name: 'CodeVault Media Storage',
+      body: 'Private binary storage for CodeVault images, videos, audio, and large files.',
+      draft: false,
+      prerelease: true
+    })
+  });
+  if (!createResp.ok) {
+    throw new Error('Could not initialize media storage release: ' + (await createResp.text()));
+  }
+  return await createResp.json();
+}
+
 export default async function handler(req, res) {
+  // Handle GET streaming proxy for downloading/playing media assets
+  if (req.method === 'GET') {
+    const { passcode, assetId } = req.query || {};
+    const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
+    if (!expectedPass || !passcode || String(passcode).trim() !== expectedPass) {
+      return res.status(401).send('Unauthorized');
+    }
+    const owner = (process.env.GITHUB_OWNER || '').trim();
+    const repo = (process.env.GITHUB_REPO || '').trim();
+    const token = (process.env.GITHUB_TOKEN || '').trim();
+
+    try {
+      const assetResp = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/releases/assets/${assetId}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/octet-stream',
+            'X-GitHub-Api-Version': '2022-11-28'
+          },
+          redirect: 'manual'
+        }
+      );
+
+      let fileResp;
+      if (assetResp.status >= 300 && assetResp.status < 400) {
+        const location = assetResp.headers.get('location');
+        if (!location) return res.status(502).send('Missing redirect location');
+        fileResp = await fetch(location);
+      } else if (assetResp.ok) {
+        fileResp = assetResp;
+      } else {
+        return res.status(assetResp.status).send('Asset fetch failed');
+      }
+
+      const contentType = fileResp.headers.get('content-type') || 'application/octet-stream';
+      const buf = Buffer.from(await fileResp.arrayBuffer());
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      return res.status(200).send(buf);
+    } catch (e) {
+      return res.status(500).send(e.message);
+    }
+  }
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { passcode, action, id, title, lang, code, board, libraries, runId } = req.body || {};
-  const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
+  const {
+    passcode, action, id, title, lang, code, board, libraries, runId,
+    assetName, mimeType, fileSize, assetId
+  } = req.body || {};
 
+  const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
   if (!expectedPass) {
     return res.status(500).json({ error: 'VAULT_PASSCODE is not set in Vercel Environment Variables.' });
   }
-
   if (!passcode || String(passcode).trim() !== expectedPass) {
     return res.status(401).json({ error: 'Wrong password! Please check and try again.' });
   }
@@ -120,7 +195,7 @@ export default async function handler(req, res) {
     const repoInfo = await repoInfoResp.json();
     const branch = repoInfo.default_branch || 'main';
 
-    // 1. LIST & DECRYPT ALL SAVED DOCUMENTS
+    // 1. LIST & DECRYPT ALL SAVED DOCUMENTS + MEDIA METADATA
     if (action === 'list') {
       const r = await fetch(
         `https://api.github.com/repos/${owner}/${repo}/contents/vault_docs?ref=${branch}&t=${Date.now()}`,
@@ -139,7 +214,7 @@ export default async function handler(req, res) {
           return {
             ...parsed,
             title: decryptText(parsed.title, expectedPass),
-            code: decryptText(parsed.code, expectedPass),
+            code: parsed.isMedia ? '' : decryptText(parsed.code, expectedPass),
             id: f.name.replace('.json', ''),
             sha: fd.sha
           };
@@ -149,7 +224,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ docs });
     }
 
-    // 2. ENCRYPT & SAVE OR UPDATE DOCUMENT
+    // 2. ENCRYPT & SAVE OR UPDATE TEXT/CODE DOCUMENT
     if (action === 'save') {
       const docId = id || `doc_${Date.now()}`;
       const path = `vault_docs/${docId}.json`;
@@ -183,7 +258,70 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, id: docId });
     }
 
-    // 3. DELETE DOCUMENT
+    // 2B. PREPARE DIRECT LARGE MEDIA UPLOAD (UP TO 2GB VIA GITHUB RELEASES)
+    if (action === 'media_upload_init') {
+      const release = await getOrCreateMediaRelease(owner, repo, branch, headers);
+      const safeAssetName = `${Date.now()}_${(assetName || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const uploadBase = release.upload_url.replace(/\{.*$/, '');
+      return res.status(200).json({
+        ok: true,
+        uploadUrl: `${uploadBase}?name=${encodeURIComponent(safeAssetName)}`,
+        token,
+        safeAssetName
+      });
+    }
+
+    // 2C. SAVE MEDIA METADATA RECORD IN VAULT_DOCS
+    if (action === 'media_save_meta') {
+      const docId = `media_${Date.now()}`;
+      const path = `vault_docs/${docId}.json`;
+      const payload = {
+        title: title || assetName || 'Media File',
+        lang: lang || 'media',
+        isMedia: true,
+        assetId: assetId,
+        assetName: assetName || '',
+        mimeType: mimeType || 'application/octet-stream',
+        fileSize: fileSize || 0,
+        updatedAt: Date.now()
+      };
+      const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          message: `Add media ${payload.title}`,
+          branch,
+          content: Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64')
+        })
+      });
+      if (!putResp.ok) throw new Error(await putResp.text());
+      return res.status(200).json({ ok: true, id: docId, doc: { ...payload, id: docId } });
+    }
+
+    // 2D. GET DIRECT SIGNED DOWNLOAD URL FOR LARGE VIDEO/AUDIO PLAYBACK & DOWNLOAD
+    if (action === 'media_get_url') {
+      const assetResp = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/releases/assets/${assetId}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/octet-stream',
+            'X-GitHub-Api-Version': '2022-11-28'
+          },
+          redirect: 'manual'
+        }
+      );
+      if (assetResp.status >= 300 && assetResp.status < 400) {
+        const signedUrl = assetResp.headers.get('location');
+        return res.status(200).json({ ok: true, url: signedUrl });
+      }
+      return res.status(200).json({
+        ok: true,
+        url: `/api/vault?passcode=${encodeURIComponent(expectedPass)}&assetId=${encodeURIComponent(assetId)}`
+      });
+    }
+
+    // 3. DELETE DOCUMENT (AND RELEASE ASSET IF MEDIA)
     if (action === 'delete') {
       const path = `vault_docs/${id}.json`;
       const check = await fetch(
@@ -192,6 +330,16 @@ export default async function handler(req, res) {
       );
       if (!check.ok) return res.status(200).json({ ok: true });
       const existing = await check.json();
+
+      try {
+        const parsed = JSON.parse(Buffer.from(existing.content, 'base64').toString('utf8'));
+        if (parsed.isMedia && parsed.assetId) {
+          await fetch(
+            `https://api.github.com/repos/${owner}/${repo}/releases/assets/${parsed.assetId}`,
+            { method: 'DELETE', headers }
+          );
+        }
+      } catch {}
 
       const delResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
         method: 'DELETE',
@@ -300,4 +448,5 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
-}
+        }
+                      
