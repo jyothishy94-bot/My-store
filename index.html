@@ -87,7 +87,7 @@
     <main>
       <div id="globalError" class="error-banner hidden"></div>
 
-      <!-- TAB 1: VAULT (CODE + IMAGES + VIDEOS + AUDIO + LARGE FILES) -->
+      <!-- TAB 1: VAULT -->
       <div id="pageVault">
         <input id="anyFileImporter" type="file" class="hidden" />
 
@@ -195,7 +195,7 @@
         </div>
       </div>
 
-      <!-- TAB 4: QUICK VIEW (CODE + IMAGE + VIDEO + AUDIO PLAYER) -->
+      <!-- TAB 4: QUICK VIEW -->
       <div id="pageQuick" class="hidden">
         <div class="card">
           <div class="doc-title" id="qvTitle">No item selected</div>
@@ -320,10 +320,30 @@
     }
 
     function b64ToBytes(b64) {
-      var raw = atob(b64);
+      var raw = atob(b64.replace(/\s+/g, ""));
       var arr = new Uint8Array(raw.length);
       for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
       return { raw: raw, bytes: arr };
+    }
+
+    function fileToBase64(file, onProgress) {
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onprogress = function (evt) {
+          if (evt.lengthComputable && onProgress) {
+            onProgress(Math.round((evt.loaded / evt.total) * 35));
+          }
+        };
+        reader.onload = function () {
+          var res = String(reader.result || "");
+          var commaIdx = res.indexOf(",");
+          resolve(commaIdx !== -1 ? res.slice(commaIdx + 1) : res);
+        };
+        reader.onerror = function () {
+          reject(new Error("Failed to read file from phone storage."));
+        };
+        reader.readAsDataURL(file);
+      });
     }
 
     async function apiCall(payload) {
@@ -360,7 +380,6 @@
     $("tabSerial").onclick = function () { switchPage("Serial"); };
     $("tabQuick").onclick = function () { switchPage("Quick"); };
 
-    // FILTER PILLS
     document.querySelectorAll(".filter-pill").forEach(function (btn) {
       btn.onclick = function () {
         document.querySelectorAll(".filter-pill").forEach(function (b) { b.classList.remove("active"); });
@@ -370,7 +389,6 @@
       };
     });
 
-    // UNIFIED FILE / PHOTO / VIDEO / AUDIO IMPORTER
     $("importFileBtn").onclick = function () {
       $("anyFileImporter").value = "";
       $("anyFileImporter").click();
@@ -385,7 +403,6 @@
       var file = e.target.files && e.target.files[0];
       if (!file) return;
 
-      // Small text/code file (< 2 MB) -> open in Code Editor
       if (isTextCodeFile(file) && file.size < 2 * 1024 * 1024) {
         var reader = new FileReader();
         reader.onload = function (ev) {
@@ -401,12 +418,17 @@
         return;
       }
 
-      // Image, Photo, Video, Audio, or Any Large File -> Direct GitHub Release Stream (Up to 2GB!)
+      if (file.size > 95 * 1024 * 1024) {
+        showError("File is larger than 95 MB (GitHub repository file limit is 100 MB).");
+        return;
+      }
+
+      // Direct CORS-enabled upload to api.github.com (bypasses Vercel 4.5MB limit!)
       switchPage("Vault");
       $("uploadStatusCard").classList.remove("hidden");
       $("uploadStatusTitle").textContent = "Uploading " + file.name + " (" + formatBytes(file.size) + ")";
       $("uploadProgressFill").style.width = "5%";
-      $("uploadStatusMeta").textContent = "Initializing direct high-speed storage...";
+      $("uploadStatusMeta").textContent = "Preparing file for direct cloud upload...";
 
       try {
         var initRes = await apiCall({
@@ -414,18 +436,29 @@
           assetName: file.name
         });
 
-        var uploadedAsset = await new Promise(function (resolve, reject) {
+        var base64Content = await fileToBase64(file, function (pct) {
+          $("uploadProgressFill").style.width = pct + "%";
+          $("uploadStatusMeta").textContent = "Encoding file (" + pct + "%)...";
+        });
+
+        var putPayload = JSON.stringify({
+          message: "Upload media " + file.name,
+          branch: initRes.branch,
+          content: base64Content
+        });
+
+        var ghResult = await new Promise(function (resolve, reject) {
           var xhr = new XMLHttpRequest();
-          xhr.open("POST", initRes.uploadUrl, true);
+          xhr.open("PUT", initRes.apiUrl, true);
           xhr.setRequestHeader("Authorization", "Bearer " + initRes.token);
-          xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+          xhr.setRequestHeader("Content-Type", "application/json");
           xhr.setRequestHeader("Accept", "application/vnd.github+json");
 
           xhr.upload.onprogress = function (evt) {
             if (evt.lengthComputable) {
-              var pct = Math.round((evt.loaded / evt.total) * 100);
-              $("uploadProgressFill").style.width = pct + "%";
-              $("uploadStatusMeta").textContent = "Uploaded " + formatBytes(evt.loaded) + " / " + formatBytes(evt.total) + " (" + pct + "%)";
+              var uploadPct = 35 + Math.round((evt.loaded / evt.total) * 60);
+              $("uploadProgressFill").style.width = uploadPct + "%";
+              $("uploadStatusMeta").textContent = "Uploading to GitHub Vault (" + uploadPct + "%)...";
             }
           };
 
@@ -434,21 +467,22 @@
               try {
                 resolve(JSON.parse(xhr.responseText));
               } catch (err) {
-                reject(new Error("Invalid upload response from GitHub"));
+                reject(new Error("Invalid response from GitHub"));
               }
             } else {
-              reject(new Error("Upload failed (HTTP " + xhr.status + "): " + xhr.responseText.slice(0, 140)));
+              reject(new Error("GitHub upload error (HTTP " + xhr.status + "): " + xhr.responseText.slice(0, 140)));
             }
           };
 
           xhr.onerror = function () {
-            reject(new Error("Network error while uploading large file."));
+            reject(new Error("Connection interrupted during upload. Check mobile data/Wi-Fi and retry."));
           };
 
-          xhr.send(file);
+          xhr.send(putPayload);
         });
 
-        $("uploadStatusMeta").textContent = "Saving encrypted vault entry...";
+        $("uploadProgressFill").style.width = "98%";
+        $("uploadStatusMeta").textContent = "Saving vault index...";
         var kind = file.type.startsWith("image/") ? "image" :
                    file.type.startsWith("video/") ? "video" :
                    file.type.startsWith("audio/") ? "audio" : "media";
@@ -457,8 +491,8 @@
           action: "media_save_meta",
           title: file.name,
           lang: kind,
-          assetId: uploadedAsset.id,
-          assetName: initRes.safeAssetName,
+          mediaPath: initRes.mediaPath,
+          mediaSha: (ghResult.content && ghResult.content.sha) || "",
           mimeType: file.type || "application/octet-stream",
           fileSize: file.size
         });
@@ -474,7 +508,6 @@
       }
     };
 
-    // DIRECT DOWNLOAD FROM EDITOR
     $("downloadFileBtn").onclick = function () {
       var codeVal = $("docCode").value;
       if (!codeVal.trim()) return toast("Nothing to download!");
@@ -537,17 +570,32 @@
       toast("Synced!");
     };
 
+    async function fetchMediaBlobUrl(item) {
+      var info = await apiCall({ action: "media_get_url", mediaPath: item.mediaPath });
+      var resp = await fetch(info.apiUrl, {
+        headers: {
+          Authorization: "Bearer " + info.token,
+          Accept: "application/vnd.github.raw+json"
+        }
+      });
+      if (!resp.ok) throw new Error("Failed to load file from GitHub (HTTP " + resp.status + ")");
+      var rawBlob = await resp.blob();
+      var typedBlob = new Blob([rawBlob], { type: item.mimeType || "application/octet-stream" });
+      return URL.createObjectURL(typedBlob);
+    }
+
     async function downloadMediaAsset(item) {
-      toast("Preparing download...");
+      toast("Downloading " + (item.title || "file") + "...");
       try {
-        var res = await apiCall({ action: "media_get_url", assetId: item.assetId });
+        var blobUrl = await fetchMediaBlobUrl(item);
         var a = document.createElement("a");
-        a.href = res.url;
+        a.href = blobUrl;
         a.download = item.title || "download";
-        a.target = "_blank";
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 2000);
+        toast("Downloaded!");
       } catch (e) {
         showError(e.message);
       }
@@ -578,14 +626,13 @@
       $("qvMediaContainer").innerHTML = '<div style="color:var(--muted); padding:12px 0;">Loading media preview...</div>';
 
       try {
-        var res = await apiCall({ action: "media_get_url", assetId: item.assetId });
-        var mediaUrl = res.url;
+        var blobUrl = await fetchMediaBlobUrl(item);
         if (kind === "image") {
-          $("qvMediaContainer").innerHTML = '<img class="media-preview" src="' + esc(mediaUrl) + '" alt="' + esc(item.title) + '" />';
+          $("qvMediaContainer").innerHTML = '<img class="media-preview" src="' + blobUrl + '" alt="' + esc(item.title) + '" />';
         } else if (kind === "video") {
-          $("qvMediaContainer").innerHTML = '<video class="media-preview" controls playsinline src="' + esc(mediaUrl) + '"></video>';
+          $("qvMediaContainer").innerHTML = '<video class="media-preview" controls playsinline src="' + blobUrl + '"></video>';
         } else if (kind === "audio") {
-          $("qvMediaContainer").innerHTML = '<audio controls style="width:100%; margin-top:10px;" src="' + esc(mediaUrl) + '"></audio>';
+          $("qvMediaContainer").innerHTML = '<audio controls style="width:100%; margin-top:10px;" src="' + blobUrl + '"></audio>';
         } else {
           $("qvMediaContainer").innerHTML = '<div style="padding:12px; background:#f1f5f9; border-radius:8px; margin-top:8px;">Binary file (' + formatBytes(item.fileSize) + '). Tap <strong>Download to Phone</strong> above to save it.</div>';
         }
@@ -638,7 +685,7 @@
           navigator.clipboard.writeText(item.code || "");
           toast("Copied!");
         };
-        });
+      });
       $("docList").querySelectorAll("[data-dl]").forEach(function (b) {
         b.onclick = function () {
           var item = allDocs.find(function (x) { return x.id === b.dataset.dl; });
