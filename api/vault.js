@@ -76,6 +76,117 @@ function extractFileFromZip(zipBuf, targetSuffix) {
   return null;
 }
 
+function encodeGitHubPath(p) {
+  return String(p || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+async function ghErrorMessage(resp, label) {
+  let detail = '';
+  try {
+    const raw = await resp.text();
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        detail = parsed.message || raw.slice(0, 200);
+      } catch {
+        detail = raw.slice(0, 200);
+      }
+    }
+  } catch {}
+  return `${label} (HTTP ${resp.status})${detail ? ': ' + detail : ''}`;
+}
+
+async function ensureBranchReady(owner, repo, branch, headers) {
+  const refUrl = `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}?t=${Date.now()}`;
+  const refResp = await fetch(refUrl, { headers, cache: 'no-store' });
+  if (refResp.ok) {
+    const refData = await refResp.json();
+    return refData.object.sha;
+  }
+
+  if (refResp.status === 404 || refResp.status === 409) {
+    const initResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/.gitkeep`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        message: 'Initialize CodeVault repository',
+        branch,
+        content: ''
+      })
+    });
+    if (!initResp.ok) {
+      throw new Error(await ghErrorMessage(initResp, 'Could not initialize empty repository'));
+    }
+    const retryRef = await fetch(`${refUrl}&r=${Date.now()}`, { headers, cache: 'no-store' });
+    if (!retryRef.ok) {
+      throw new Error(await ghErrorMessage(retryRef, 'Could not read initialized branch ref'));
+    }
+    const retryData = await retryRef.json();
+    return retryData.object.sha;
+  }
+
+  throw new Error(await ghErrorMessage(refResp, 'Could not read repository branch'));
+}
+
+async function commitTreeChange(owner, repo, branch, headers, treeItems, commitMessage) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const latestCommitSha = await ensureBranchReady(owner, repo, branch, headers);
+    const commitResp = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/git/commits/${latestCommitSha}`,
+      { headers, cache: 'no-store' }
+    );
+    if (!commitResp.ok) {
+      throw new Error(await ghErrorMessage(commitResp, 'Failed reading base commit'));
+    }
+    const commitData = await commitResp.json();
+    const baseTreeSha = commitData.tree.sha;
+
+    const newTreeResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        base_tree: baseTreeSha,
+        tree: treeItems
+      })
+    });
+    if (!newTreeResp.ok) {
+      throw new Error(await ghErrorMessage(newTreeResp, 'Failed creating Git tree'));
+    }
+    const newTree = await newTreeResp.json();
+
+    const newCommitResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/commits`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        message: commitMessage,
+        tree: newTree.sha,
+        parents: [latestCommitSha]
+      })
+    });
+    if (!newCommitResp.ok) {
+      throw new Error(await ghErrorMessage(newCommitResp, 'Failed creating Git commit'));
+    }
+    const newCommit = await newCommitResp.json();
+
+    const updateRefResp = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ sha: newCommit.sha, force: false })
+      }
+    );
+    if (updateRefResp.ok) return newCommit;
+    if (updateRefResp.status === 422 && attempt === 0) continue;
+    throw new Error(await ghErrorMessage(updateRefResp, 'Failed updating branch reference'));
+  }
+}
+
 async function getOrCreateMediaRelease(owner, repo, branch, headers) {
   const tag = 'vault-media-storage';
   const getResp = await fetch(
@@ -96,7 +207,7 @@ async function getOrCreateMediaRelease(owner, repo, branch, headers) {
       prerelease: true
     })
   });
-  if (!createResp.ok) throw new Error('Could not create GitHub Release storage: ' + (await createResp.text()));
+  if (!createResp.ok) throw new Error(await ghErrorMessage(createResp, 'Could not create GitHub Release storage'));
   return await createResp.json();
 }
 
@@ -105,11 +216,20 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  let body = req.body || {};
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return res.status(400).json({ error: 'Invalid JSON request body.' });
+    }
+  }
+
   const {
     passcode, action, id, title, newTitle, lang, code, board, libraries, runId,
     assetName, mimeType, fileSize, mediaPath, mediaSha, assetId, storageMode,
     folderId, folderName, folderFiles, treeEntries
-  } = req.body || {};
+  } = body;
 
   const expectedPass = (process.env.VAULT_PASSCODE || '').trim();
   if (!expectedPass) {
@@ -158,20 +278,40 @@ module.exports = async function handler(req, res) {
       const files = await r.json();
       const jsonFiles = Array.isArray(files) ? files.filter((f) => f.name.endsWith('.json')) : [];
 
-      const docs = await Promise.all(
-        jsonFiles.map(async (f) => {
-          const fr = await fetch(`${f.url}&t=${Date.now()}`, { headers, cache: 'no-store' });
-          const fd = await fr.json();
-          const parsed = JSON.parse(Buffer.from(fd.content, 'base64').toString('utf8'));
-          return {
-            ...parsed,
-            title: decryptText(parsed.title, expectedPass),
-            code: (parsed.isMedia || parsed.isFolder) ? '' : decryptText(parsed.code, expectedPass),
-            id: f.name.replace('.json', ''),
-            sha: fd.sha
-          };
-        })
-      );
+      const docs = (
+        await Promise.all(
+          jsonFiles.map(async (f) => {
+            try {
+              const sep = f.url.includes('?') ? '&' : '?';
+              const fr = await fetch(`${f.url}${sep}t=${Date.now()}`, { headers, cache: 'no-store' });
+              if (!fr.ok) return null;
+              const fd = await fr.json();
+              let rawB64 = fd.content;
+              if (!rawB64 && fd.sha) {
+                const br = await fetch(
+                  `https://api.github.com/repos/${owner}/${repo}/git/blobs/${fd.sha}?t=${Date.now()}`,
+                  { headers, cache: 'no-store' }
+                );
+                if (br.ok) {
+                  const bd = await br.json();
+                  rawB64 = bd.content;
+                }
+              }
+              if (!rawB64) return null;
+              const parsed = JSON.parse(Buffer.from(rawB64, 'base64').toString('utf8'));
+              return {
+                ...parsed,
+                title: decryptText(parsed.title, expectedPass),
+                code: (parsed.isMedia || parsed.isFolder) ? '' : decryptText(parsed.code, expectedPass),
+                id: f.name.replace('.json', ''),
+                sha: fd.sha
+              };
+            } catch {
+              return null;
+            }
+          })
+        )
+      ).filter(Boolean);
       docs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       return res.status(200).json({ docs });
     }
@@ -276,6 +416,7 @@ module.exports = async function handler(req, res) {
 
     // 4B. PREPARE ATOMIC MULTI-FILE FOLDER UPLOAD (GIT BLOBS + SINGLE TREE COMMIT)
     if (action === 'folder_upload_init') {
+      await ensureBranchReady(owner, repo, branch, headers);
       const newFolderId = `folder_${Date.now()}`;
       return res.status(200).json({
         ok: true,
@@ -290,23 +431,25 @@ module.exports = async function handler(req, res) {
     if (action === 'folder_commit_tree') {
       const docId = folderId || `folder_${Date.now()}`;
       const metaPath = `vault_docs/${docId}.json`;
+      const cleanFolderName = String(folderName || '').trim() || 'Uploaded Folder';
+      const filesList = Array.isArray(folderFiles) ? folderFiles : [];
 
       const metaPayload = {
-        title: folderName || 'Uploaded Folder',
+        title: cleanFolderName,
         lang: 'folder',
         isFolder: true,
         storageMode: storageMode || 'git_tree',
         baseDir: `vault_folders/${docId}`,
         assetId: assetId || '',
-        fileCount: Array.isArray(folderFiles) ? folderFiles.length : 0,
+        fileCount: filesList.length,
         fileSize: Number(fileSize || 0),
-        files: Array.isArray(folderFiles) ? folderFiles : [],
+        files: filesList,
         updatedAt: Date.now()
       };
 
       // If stored as single >95MB zip release asset, just save metadata JSON
       if (storageMode === 'release') {
-        const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${metaPath}`, {
+        const putResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${encodeGitHubPath(metaPath)}`, {
           method: 'PUT',
           headers,
           body: JSON.stringify({
@@ -315,8 +458,15 @@ module.exports = async function handler(req, res) {
             content: Buffer.from(JSON.stringify(metaPayload, null, 2), 'utf8').toString('base64')
           })
         });
-        if (!putResp.ok) throw new Error(await putResp.text());
+        if (!putResp.ok) throw new Error(await ghErrorMessage(putResp, 'Failed saving large folder metadata'));
         return res.status(200).json({ ok: true, id: docId, doc: { ...metaPayload, id: docId } });
+      }
+
+      const validEntries = (Array.isArray(treeEntries) ? treeEntries : []).filter(
+        (entry) => entry && typeof entry.path === 'string' && entry.path.trim() && entry.sha
+      );
+      if (!validEntries.length) {
+        return res.status(400).json({ error: 'No uploaded folder files to commit.' });
       }
 
       // Create metadata blob
@@ -328,28 +478,11 @@ module.exports = async function handler(req, res) {
           encoding: 'base64'
         })
       });
-      if (!metaBlobResp.ok) throw new Error(await metaBlobResp.text());
+      if (!metaBlobResp.ok) throw new Error(await ghErrorMessage(metaBlobResp, 'Failed creating folder metadata blob'));
       const metaBlob = await metaBlobResp.json();
 
-      // Get current branch HEAD commit & tree SHA
-      const refResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${branch}?t=${Date.now()}`,
-        { headers, cache: 'no-store' }
-      );
-      if (!refResp.ok) throw new Error(await refResp.text());
-      const refData = await refResp.json();
-      const latestCommitSha = refData.object.sha;
-
-      const commitResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/git/commits/${latestCommitSha}`,
-        { headers }
-      );
-      if (!commitResp.ok) throw new Error(await commitResp.text());
-      const commitData = await commitResp.json();
-      const baseTreeSha = commitData.tree.sha;
-
       // Build new Git tree with all folder files + metadata file
-      const fullTree = (Array.isArray(treeEntries) ? treeEntries : []).map((entry) => ({
+      const fullTree = validEntries.map((entry) => ({
         path: entry.path,
         mode: '100644',
         type: 'blob',
@@ -362,39 +495,14 @@ module.exports = async function handler(req, res) {
         sha: metaBlob.sha
       });
 
-      const newTreeResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees`, {
-        method: 'POST',
+      await commitTreeChange(
+        owner,
+        repo,
+        branch,
         headers,
-        body: JSON.stringify({
-          base_tree: baseTreeSha,
-          tree: fullTree
-        })
-      });
-      if (!newTreeResp.ok) throw new Error(await newTreeResp.text());
-      const newTree = await newTreeResp.json();
-
-      // Create single commit & fast-forward branch ref
-      const newCommitResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/commits`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          message: `Upload folder ${metaPayload.title} (${metaPayload.fileCount} files)`,
-          tree: newTree.sha,
-          parents: [latestCommitSha]
-        })
-      });
-      if (!newCommitResp.ok) throw new Error(await newCommitResp.text());
-      const newCommit = await newCommitResp.json();
-
-      const updateRefResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${branch}`,
-        {
-          method: 'PATCH',
-          headers,
-          body: JSON.stringify({ sha: newCommit.sha, force: false })
-        }
+        fullTree,
+        `Upload folder ${metaPayload.title} (${metaPayload.fileCount} files)`
       );
-      if (!updateRefResp.ok) throw new Error(await updateRefResp.text());
 
       return res.status(200).json({ ok: true, id: docId, doc: { ...metaPayload, id: docId } });
     }
@@ -402,13 +510,18 @@ module.exports = async function handler(req, res) {
     // 4D. LOOK UP UPLOADED RELEASE ASSET ID BY NAME
     if (action === 'media_release_lookup') {
       const release = await getOrCreateMediaRelease(owner, repo, branch, headers);
-      const assetsResp = await fetch(
-        `https://api.github.com/repos/${owner}/${repo}/releases/${release.id}/assets?per_page=100&t=${Date.now()}`,
-        { headers, cache: 'no-store' }
-      );
-      if (!assetsResp.ok) throw new Error(await assetsResp.text());
-      const assets = await assetsResp.json();
-      const found = (Array.isArray(assets) ? assets : []).find((a) => a.name === assetName);
+      let found = null;
+      for (let page = 1; page <= 5; page++) {
+        const assetsResp = await fetch(
+          `https://api.github.com/repos/${owner}/${repo}/releases/${release.id}/assets?per_page=100&page=${page}&t=${Date.now()}`,
+          { headers, cache: 'no-store' }
+        );
+        if (!assetsResp.ok) throw new Error(await ghErrorMessage(assetsResp, 'Failed listing release assets'));
+        const assets = await assetsResp.json();
+        const list = Array.isArray(assets) ? assets : [];
+        found = list.find((a) => a.name === assetName);
+        if (found || list.length < 100) break;
+      }
       if (!found) {
         return res.status(404).json({ error: 'Large upload did not finish on GitHub Releases. Please retry.' });
       }
@@ -468,11 +581,11 @@ module.exports = async function handler(req, res) {
         throw new Error(`Could not get download link for large file (HTTP ${assetResp.status})`);
       }
 
-      const resolvedPath = mediaPath || '';
+      const resolvedPath = encodeGitHubPath(mediaPath || '');
       return res.status(200).json({
         ok: true,
         storageMode: 'contents',
-        apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${resolvedPath}?ref=${branch}`,
+        apiUrl: `https://api.github.com/repos/${owner}/${repo}/contents/${resolvedPath}?ref=${encodeURIComponent(branch)}`,
         token
       });
     }
@@ -496,53 +609,31 @@ module.exports = async function handler(req, res) {
           );
         } else if (parsed.isFolder && Array.isArray(parsed.files)) {
           // Remove folder files + metadata in one atomic tree update
-          const refResp = await fetch(
-            `https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${branch}?t=${Date.now()}`,
-            { headers, cache: 'no-store' }
-          );
-          const refData = await refResp.json();
-          const latestCommitSha = refData.object.sha;
-          const commitResp = await fetch(
-            `https://api.github.com/repos/${owner}/${repo}/git/commits/${latestCommitSha}`,
-            { headers }
-          );
-          const commitData = await commitResp.json();
-
-          const delTree = parsed.files.map((f) => ({
-            path: f.repoPath,
-            mode: '100644',
-            type: 'blob',
-            sha: null
-          }));
+          const delTree = parsed.files
+            .filter((f) => f && f.repoPath)
+            .map((f) => ({
+              path: f.repoPath,
+              mode: '100644',
+              type: 'blob',
+              sha: null
+            }));
           delTree.push({ path, mode: '100644', type: 'blob', sha: null });
 
-          const newTreeResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees`, {
-            method: 'POST',
+          await commitTreeChange(
+            owner,
+            repo,
+            branch,
             headers,
-            body: JSON.stringify({ base_tree: commitData.tree.sha, tree: delTree })
-          });
-          const newTree = await newTreeResp.json();
-          const newCommitResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/commits`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              message: `Delete folder ${parsed.title}`,
-              tree: newTree.sha,
-              parents: [latestCommitSha]
-            })
-          });
-          const newCommit = await newCommitResp.json();
-          await fetch(`https://api.github.com/repos/${owner}/${repo}/git/refs/heads/${branch}`, {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify({ sha: newCommit.sha, force: false })
-          });
+            delTree,
+            `Delete folder ${parsed.title}`
+          );
           return res.status(200).json({ ok: true });
         } else if (parsed.isMedia && parsed.mediaPath) {
+          const encodedMediaPath = encodeGitHubPath(parsed.mediaPath);
           let shaToDelete = parsed.mediaSha;
           if (!shaToDelete) {
             const mCheck = await fetch(
-              `https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}?ref=${branch}`,
+              `https://api.github.com/repos/${owner}/${repo}/contents/${encodedMediaPath}?ref=${encodeURIComponent(branch)}`,
               { headers }
             );
             if (mCheck.ok) {
@@ -551,7 +642,7 @@ module.exports = async function handler(req, res) {
             }
           }
           if (shaToDelete) {
-            await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${parsed.mediaPath}`, {
+            await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${encodedMediaPath}`, {
               method: 'DELETE',
               headers,
               body: JSON.stringify({ message: `Delete media ${parsed.title}`, branch, sha: shaToDelete })

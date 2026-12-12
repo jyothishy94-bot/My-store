@@ -338,6 +338,10 @@
     }
 
     function fileToBase64(file, onProgress) {
+      if (!file || file.size === 0) {
+        if (onProgress) onProgress(35);
+        return Promise.resolve("");
+      }
       return new Promise(function (resolve, reject) {
         var reader = new FileReader();
         reader.onprogress = function (evt) {
@@ -348,13 +352,219 @@
         reader.onload = function () {
           var res = String(reader.result || "");
           var commaIdx = res.indexOf(",");
-          resolve(commaIdx !== -1 ? res.slice(commaIdx + 1) : res);
+          resolve(commaIdx !== -1 ? res.slice(commaIdx + 1) : "");
         };
         reader.onerror = function () {
           reject(new Error("Failed to read file from phone storage."));
         };
         reader.readAsDataURL(file);
       });
+    }
+
+    function detectMimeFromFilename(name, fallbackMime) {
+      if (fallbackMime && fallbackMime !== "application/octet-stream") return fallbackMime;
+      var lower = String(name || "").toLowerCase();
+      if (/\.(jpg|jpeg)$/.test(lower)) return "image/jpeg";
+      if (lower.endsWith(".png")) return "image/png";
+      if (lower.endsWith(".gif")) return "image/gif";
+      if (lower.endsWith(".webp")) return "image/webp";
+      if (lower.endsWith(".svg")) return "image/svg+xml";
+      if (lower.endsWith(".mp4")) return "video/mp4";
+      if (lower.endsWith(".webm")) return "video/webm";
+      if (lower.endsWith(".mov")) return "video/quicktime";
+      if (lower.endsWith(".mp3")) return "audio/mpeg";
+      if (lower.endsWith(".wav")) return "audio/wav";
+      if (lower.endsWith(".ogg")) return "audio/ogg";
+      if (lower.endsWith(".m4a")) return "audio/mp4";
+      if (lower.endsWith(".pdf")) return "application/pdf";
+      if (/\.(txt|ino|cpp|c|h|hpp|py|js|html|htm|css|json|md|xml|yaml|yml|sh|csv)$/.test(lower)) return "text/plain";
+      return "application/octet-stream";
+    }
+
+    function normalizeRelPath(rawPath, fallbackName, usedMap) {
+      var cleaned = String(rawPath || fallbackName || "file.bin").replace(/\\/g, "/");
+      var parts = cleaned.split("/").filter(function (seg) {
+        var s = seg.trim();
+        return s !== "" && s !== "." && s !== "..";
+      });
+      if (!parts.length) {
+        parts = [String(fallbackName || "file.bin").replace(/[\\/:*?"<>|]/g, "_") || "file.bin"];
+      }
+      var candidate = parts.join("/");
+      if (!usedMap) return candidate;
+      if (!usedMap[candidate]) {
+        usedMap[candidate] = true;
+        return candidate;
+      }
+      var lastSlash = candidate.lastIndexOf("/");
+      var dir = lastSlash !== -1 ? candidate.slice(0, lastSlash + 1) : "";
+      var base = lastSlash !== -1 ? candidate.slice(lastSlash + 1) : candidate;
+      var dot = base.lastIndexOf(".");
+      var stem = dot > 0 ? base.slice(0, dot) : base;
+      var ext = dot > 0 ? base.slice(dot) : "";
+      var counter = 2;
+      while (usedMap[dir + stem + " (" + counter + ")" + ext]) counter++;
+      var unique = dir + stem + " (" + counter + ")" + ext;
+      usedMap[unique] = true;
+      return unique;
+    }
+
+    async function readGitHubError(resp) {
+      try {
+        var txt = await resp.text();
+        if (!txt) return "HTTP " + resp.status;
+        try {
+          var parsed = JSON.parse(txt);
+          return parsed.message || parsed.error || txt.slice(0, 180);
+        } catch (e) {
+          return txt.slice(0, 180);
+        }
+      } catch (e) {
+        return "HTTP " + resp.status;
+      }
+    }
+
+    async function parseZipArchive(zipFile, onProgress) {
+      var buf = await zipFile.arrayBuffer();
+      var u8 = new Uint8Array(buf);
+      var dv = new DataView(buf);
+      var decoder = new TextDecoder("utf-8");
+
+      var eocdOffset = -1;
+      for (var i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+        if (dv.getUint32(i, true) === 0x06054b50) {
+          eocdOffset = i;
+          break;
+        }
+      }
+      if (eocdOffset === -1) {
+        throw new Error("Invalid ZIP file: central directory not found.");
+      }
+
+      var totalEntries = dv.getUint16(eocdOffset + 10, true);
+      var cdOffset = dv.getUint32(eocdOffset + 16, true);
+      if (totalEntries === 0xFFFF || cdOffset === 0xFFFFFFFF) {
+        throw new Error("ZIP64 archives are not supported. Use + Batch Folder or smaller ZIPs.");
+      }
+
+      var rawRecords = [];
+      var ptr = cdOffset;
+      for (var idx = 0; idx < totalEntries; idx++) {
+        if (ptr + 46 > u8.length) break;
+        if (dv.getUint32(ptr, true) !== 0x02014b50) break;
+
+        var flags = dv.getUint16(ptr + 8, true);
+        var method = dv.getUint16(ptr + 10, true);
+        var compSize = dv.getUint32(ptr + 20, true);
+        var uncompSize = dv.getUint32(ptr + 24, true);
+        var nameLen = dv.getUint16(ptr + 28, true);
+        var extraLen = dv.getUint16(ptr + 30, true);
+        var commentLen = dv.getUint16(ptr + 32, true);
+        var localHeaderOffset = dv.getUint32(ptr + 42, true);
+        var entryName = decoder.decode(u8.subarray(ptr + 46, ptr + 46 + nameLen));
+
+        ptr += 46 + nameLen + extraLen + commentLen;
+
+        if (!entryName || entryName.endsWith("/") || entryName.indexOf("__MACOSX/") === 0) continue;
+        if (flags & 1) {
+          throw new Error("Encrypted/password-protected ZIP archives are not supported.");
+        }
+
+        rawRecords.push({
+          entryName: entryName,
+          method: method,
+          compSize: compSize,
+          uncompSize: uncompSize,
+          localHeaderOffset: localHeaderOffset
+        });
+      }
+
+      if (!rawRecords.length) {
+        throw new Error("The selected ZIP archive contains no files.");
+      }
+
+      var firstSegs = {};
+      var allHaveSlash = true;
+      for (var r = 0; r < rawRecords.length; r++) {
+        var norm = rawRecords[r].entryName.replace(/\\/g, "/").replace(/^\/+/, "");
+        var slashIdx = norm.indexOf("/");
+        if (slashIdx <= 0) {
+          allHaveSlash = false;
+          break;
+        }
+        firstSegs[norm.slice(0, slashIdx)] = true;
+      }
+      var segKeys = Object.keys(firstSegs);
+      var stripPrefix = (allHaveSlash && segKeys.length === 1) ? (segKeys[0] + "/") : "";
+      var defaultFolderName = stripPrefix
+        ? segKeys[0]
+        : (zipFile.name.replace(/\.zip$/i, "") || ("Folder_" + new Date().toISOString().slice(0, 10)));
+
+      var totalUncomp = rawRecords.reduce(function (acc, item) { return acc + item.uncompSize; }, 0);
+      var maxUncomp = rawRecords.reduce(function (acc, item) { return Math.max(acc, item.uncompSize); }, 0);
+      var canExtractInMemory = (zipFile.size <= 95 * 1024 * 1024) && (maxUncomp <= 70 * 1024 * 1024) && (totalUncomp <= 150 * 1024 * 1024);
+
+      var usedPaths = {};
+      var entries = [];
+      for (var j = 0; j < rawRecords.length; j++) {
+        var rec = rawRecords[j];
+        if (onProgress) onProgress(j + 1, rawRecords.length, rec.entryName);
+        var relRaw = rec.entryName.replace(/\\/g, "/").replace(/^\/+/, "");
+        if (stripPrefix && relRaw.indexOf(stripPrefix) === 0) {
+          relRaw = relRaw.slice(stripPrefix.length);
+        }
+        var relPath = normalizeRelPath(relRaw, "file_" + j, usedPaths);
+        var mimeType = detectMimeFromFilename(relPath, "application/octet-stream");
+
+        if (!canExtractInMemory) {
+          entries.push({
+            file: null,
+            relPath: relPath,
+            mimeType: mimeType,
+            size: rec.uncompSize
+          });
+          continue;
+        }
+
+        if (rec.localHeaderOffset + 30 > u8.length || dv.getUint32(rec.localHeaderOffset, true) !== 0x04034b50) {
+          throw new Error("Corrupt ZIP entry header for " + rec.entryName);
+        }
+        var localNameLen = dv.getUint16(rec.localHeaderOffset + 26, true);
+        var localExtraLen = dv.getUint16(rec.localHeaderOffset + 28, true);
+        var dataStart = rec.localHeaderOffset + 30 + localNameLen + localExtraLen;
+        var dataEnd = dataStart + rec.compSize;
+        if (dataEnd > u8.length) {
+          throw new Error("Truncated ZIP entry data for " + rec.entryName);
+        }
+
+        var slice = u8.subarray(dataStart, dataEnd);
+        var fileBytes;
+        if (rec.method === 0) {
+          fileBytes = slice;
+        } else if (rec.method === 8) {
+          if (typeof DecompressionStream === "undefined") {
+            throw new Error("This browser cannot decompress Deflate ZIP files. Use + Batch Folder to pick files directly.");
+          }
+          var ds = new DecompressionStream("deflate-raw");
+          var decompressedBuf = await new Response(new Blob([slice]).stream().pipeThrough(ds)).arrayBuffer();
+          fileBytes = new Uint8Array(decompressedBuf);
+        } else {
+          throw new Error("Unsupported ZIP compression method (" + rec.method + ") for " + rec.entryName);
+        }
+
+        entries.push({
+          file: new Blob([fileBytes], { type: mimeType }),
+          relPath: relPath,
+          mimeType: mimeType,
+          size: fileBytes.length
+        });
+      }
+
+      return {
+        defaultName: defaultFolderName,
+        entries: entries,
+        prepackedZipFile: canExtractInMemory ? null : zipFile
+      };
     }
 
     // ZERO-DEPENDENCY STORE-MODE ZIP BUILDER (FOR >95MB FOLDERS OR FOLDER ZIP DOWNLOAD)
@@ -488,7 +698,22 @@
       $("anyFileImporter").value = "";
       $("anyFileImporter").click();
     };
+    function isAndroidBrowser() {
+      return /Android/i.test(navigator.userAgent || "");
+    }
+    function supportsDirectoryPickerInput() {
+      if (isAndroidBrowser()) return false;
+      var inp = document.createElement("input");
+      return ("webkitdirectory" in inp) || ("directory" in inp);
+    }
+
     $("vaultFolderBtn").onclick = function () {
+      if (!supportsDirectoryPickerInput()) {
+        $("multiFileFolderImporter").value = "";
+        $("multiFileFolderImporter").click();
+        toast("Android Chrome: pick multiple files or a .zip folder");
+        return;
+      }
       $("folderImporter").value = "";
       $("folderImporter").click();
     };
@@ -497,86 +722,149 @@
       $("multiFileFolderImporter").click();
     };
 
-    // LARGE FOLDER UPLOAD HANDLER (SUPPORTS NATIVE FOLDER PICKER & BATCH MULTI-SELECT)
+    // LARGE FOLDER UPLOAD HANDLER (SUPPORTS NATIVE FOLDER PICKER, ANDROID MULTI-SELECT & .ZIP FALLBACK)
     async function handleFolderFilesUpload(fileList, isBatchMultiSelect) {
       var files = Array.prototype.slice.call(fileList || []);
-      if (!files.length) return;
+      $("folderImporter").value = "";
+      $("multiFileFolderImporter").value = "";
+      showError("");
 
-      var totalSize = files.reduce(function (acc, f) { return acc + (f.size || 0); }, 0);
-      if (totalSize > 2 * 1024 * 1024 * 1024) {
-        showError("Total folder size exceeds GitHub's 2 GB maximum limit.");
+      if (!files.length) {
+        showError("No files selected. On Android Chrome, use + Batch Folder to pick multiple files or a .zip folder.");
         return;
       }
 
-      var detectedName = "Folder_" + new Date().toISOString().slice(0, 10);
-      if (!isBatchMultiSelect && files[0].webkitRelativePath) {
-        var firstSeg = files[0].webkitRelativePath.split("/")[0];
-        if (firstSeg) detectedName = firstSeg;
-      } else {
-        var asked = prompt("Enter a name for this folder (" + files.length + " files, " + formatBytes(totalSize) + "):", detectedName);
-        if (!asked) return;
-        detectedName = asked.trim();
-      }
+      var isZipImport = files.length === 1 && /\.zip$/i.test(files[0].name || "");
+      var fallbackDateName = "Folder_" + new Date().toISOString().slice(0, 10);
+      var detectedName = fallbackDateName;
+      var manifest = [];
+      var prepackedZipFile = null;
 
-      switchPage("Vault");
-      $("uploadStatusCard").classList.remove("hidden");
-      $("uploadStatusTitle").textContent = "Uploading Folder: " + detectedName + " (" + files.length + " files • " + formatBytes(totalSize) + ")";
-      $("uploadProgressFill").style.width = "4%";
-      $("uploadStatusMeta").textContent = "Initializing folder upload...";
+      $("vaultFolderBtn").disabled = true;
+      $("vaultMultiFolderBtn").disabled = true;
 
       try {
-        var manifest = files.map(function (f) {
-          var rel = (f.webkitRelativePath && f.webkitRelativePath.indexOf("/") !== -1)
-            ? f.webkitRelativePath.split("/").slice(1).join("/")
-            : f.name;
-          rel = rel.replace(/^\/+/, "") || f.name;
-          return {
-            file: f,
-            relPath: rel,
-            mimeType: f.type || "application/octet-stream",
-            size: f.size || 0
-          };
-        });
-
-        // ROUTE A: Total folder <= 95 MB -> Atomic Git Tree commit (browseable individual files!)
-        if (totalSize <= 95 * 1024 * 1024) {
-          var initRes = await apiCall({ action: "folder_upload_init" });
-          var treeEntries = [];
-          var savedFilesMeta = [];
-
-          for (var i = 0; i < manifest.length; i++) {
-            var item = manifest[i];
-            if (item.size > 95 * 1024 * 1024) {
-              throw new Error("Single file " + item.relPath + " exceeds 95 MB.");
-            }
-            var pct = Math.round(((i + 0.2) / manifest.length) * 88);
-            $("uploadProgressFill").style.width = pct + "%";
-            $("uploadStatusMeta").textContent = "Uploading (" + (i + 1) + "/" + manifest.length + "): " + item.relPath;
-
-            var b64 = await fileToBase64(item.file);
-            var blobResp = await fetch(initRes.blobsApiUrl, {
-              method: "POST",
-              headers: {
-                Authorization: "Bearer " + initRes.token,
-                "Content-Type": "application/json",
-                Accept: "application/vnd.github+json"
-              },
-              body: JSON.stringify({ content: b64, encoding: "base64" })
-            });
-            if (!blobResp.ok) {
-              throw new Error("Failed uploading " + item.relPath + " (HTTP " + blobResp.status + ")");
-            }
-            var blobData = await blobResp.json();
-            var repoPath = initRes.baseDir + "/" + item.relPath;
-
-            treeEntries.push({ path: repoPath, sha: blobData.sha });
-            savedFilesMeta.push({
-              relPath: item.relPath,
-              repoPath: repoPath,
-              mimeType: item.mimeType,
-              size: item.size
-            });
+        if (isZipImport) {
+          if (files[0].size > 2 * 1024 * 1024 * 1024) {
+            throw new Error("ZIP archive exceeds GitHub's 2 GB maximum limit.");
           }
+          switchPage("Vault");
+          $("uploadStatusCard").classList.remove("hidden");
+          $("uploadStatusTitle").textContent = "Reading ZIP Folder: " + files[0].name + " (" + formatBytes(files[0].size) + ")";
+          $("uploadProgressFill").style.width = "3%";
+          $("uploadStatusMeta").textContent = "Unpacking ZIP archive...";
+
+          var unpacked = await parseZipArchive(files[0], function (idx, total, entryName) {
+            $("uploadProgressFill").style.width = Math.max(4, Math.round((idx / total) * 20)) + "%";
+            $("uploadStatusMeta").textContent = "Unpacking (" + idx + "/" + total + "): " + entryName;
+          });
+          manifest = unpacked.entries;
+          prepackedZipFile = unpacked.prepackedZipFile;
+
+          var zipPrompt = prompt(
+            "Enter a name for this imported ZIP folder (" + manifest.length + " files):",
+            unpacked.defaultName || fallbackDateName
+          );
+          if (zipPrompt === null) return;
+          detectedName = zipPrompt.trim() || unpacked.defaultName || fallbackDateName;
+        } else {
+          var rawTotal = files.reduce(function (acc, f) { return acc + (f.size || 0); }, 0);
+          if (rawTotal > 2 * 1024 * 1024 * 1024) {
+            throw new Error("Total folder size exceeds GitHub's 2 GB maximum limit.");
+          }
+
+          var hasRelDir = !isBatchMultiSelect && files[0].webkitRelativePath && files[0].webkitRelativePath.indexOf("/") !== -1;
+          if (hasRelDir) {
+            detectedName = files[0].webkitRelativePath.split("/")[0].trim() || fallbackDateName;
+          } else {
+            var asked = prompt(
+              "Enter a name for this folder (" + files.length + " files, " + formatBytes(rawTotal) + "):",
+              fallbackDateName
+            );
+            if (asked === null) return;
+            detectedName = asked.trim() || fallbackDateName;
+          }
+
+          var usedPaths = {};
+          manifest = files.map(function (f, idx) {
+            var rel = (f.webkitRelativePath && f.webkitRelativePath.indexOf("/") !== -1)
+              ? f.webkitRelativePath.split("/").slice(1).join("/")
+              : f.name;
+            var safeRel = normalizeRelPath(rel, f.name || ("file_" + idx), usedPaths);
+            return {
+              file: f,
+              relPath: safeRel,
+              mimeType: detectMimeFromFilename(safeRel, f.type || "application/octet-stream"),
+              size: f.size || 0
+            };
+          });
+        }
+
+        var totalSize = manifest.reduce(function (acc, m) { return acc + (m.size || 0); }, 0);
+        var maxFileSize = manifest.reduce(function (acc, m) { return Math.max(acc, m.size || 0); }, 0);
+        if (totalSize > 2 * 1024 * 1024 * 1024) {
+          throw new Error("Total folder size exceeds GitHub's 2 GB maximum limit.");
+        }
+
+        switchPage("Vault");
+        $("uploadStatusCard").classList.remove("hidden");
+        $("uploadStatusTitle").textContent = "Uploading Folder: " + detectedName + " (" + manifest.length + " files • " + formatBytes(totalSize) + ")";
+        $("uploadProgressFill").style.width = "5%";
+        $("uploadStatusMeta").textContent = "Initializing folder upload...";
+
+        // ROUTE A: Folder <= 95 MB (or multi-file folder where every individual file <= 70 MB) -> Atomic Git Tree commit
+        var canUseGitTree = !prepackedZipFile && ((totalSize <= 95 * 1024 * 1024 && maxFileSize <= 95 * 1024 * 1024) || maxFileSize <= 70 * 1024 * 1024);
+        if (canUseGitTree) {
+          var initRes = await apiCall({ action: "folder_upload_init" });
+          var treeEntries = new Array(manifest.length);
+          var savedFilesMeta = new Array(manifest.length);
+          var completedCount = 0;
+          var nextIdx = 0;
+          var concurrency = Math.min(4, manifest.length);
+
+          async function uploadNextBlob() {
+            while (nextIdx < manifest.length) {
+              var curIdx = nextIdx++;
+              var item = manifest[curIdx];
+              if (item.size > 95 * 1024 * 1024) {
+                throw new Error("Single file " + item.relPath + " exceeds 95 MB.");
+              }
+
+              var b64 = await fileToBase64(item.file);
+              var blobResp = await fetch(initRes.blobsApiUrl, {
+                method: "POST",
+                headers: {
+                  Authorization: "Bearer " + initRes.token,
+                  "Content-Type": "application/json",
+                  Accept: "application/vnd.github+json"
+                },
+                body: JSON.stringify({ content: b64, encoding: "base64" })
+              });
+              if (!blobResp.ok) {
+                var detail = await readGitHubError(blobResp);
+                throw new Error("Failed uploading " + item.relPath + " (HTTP " + blobResp.status + "): " + detail);
+              }
+              var blobData = await blobResp.json();
+              var repoPath = initRes.baseDir + "/" + item.relPath;
+
+              treeEntries[curIdx] = { path: repoPath, sha: blobData.sha };
+              savedFilesMeta[curIdx] = {
+                relPath: item.relPath,
+                repoPath: repoPath,
+                mimeType: item.mimeType,
+                size: item.size
+              };
+
+              completedCount++;
+              var pct = Math.max(8, Math.round((completedCount / manifest.length) * 88));
+              $("uploadProgressFill").style.width = pct + "%";
+              $("uploadStatusMeta").textContent = "Uploaded (" + completedCount + "/" + manifest.length + "): " + item.relPath;
+            }
+          }
+
+          var workers = [];
+          for (var w = 0; w < concurrency; w++) workers.push(uploadNextBlob());
+          await Promise.all(workers);
 
           $("uploadProgressFill").style.width = "94%";
           $("uploadStatusMeta").textContent = "Committing entire folder to GitHub in 1 atomic commit...";
@@ -597,26 +885,26 @@
           return;
         }
 
-        // ROUTE B: Total folder > 95 MB (up to 2 GB) -> Pack into single ZIP & upload to GitHub Releases
-        var zipEntries = [];
-        var folderFilesSummary = [];
-        for (var k = 0; k < manifest.length; k++) {
-          var m = manifest[k];
-          var zPct = Math.round(((k + 1) / manifest.length) * 45);
-          $("uploadProgressFill").style.width = zPct + "%";
-          $("uploadStatusMeta").textContent = "Packing large folder (" + (k + 1) + "/" + manifest.length + "): " + m.relPath;
-          var arrBuf = await m.file.arrayBuffer();
-          zipEntries.push({ path: m.relPath, bytes: new Uint8Array(arrBuf) });
-          folderFilesSummary.push({
-            relPath: m.relPath,
-            mimeType: m.mimeType,
-            size: m.size
-          });
+        // ROUTE B: Folder > 95 MB with large single file (> 70 MB) -> Pack into ZIP & upload to GitHub Releases
+        var zipBlob = prepackedZipFile;
+        var folderFilesSummary = manifest.map(function (m) {
+          return { relPath: m.relPath, mimeType: m.mimeType, size: m.size };
+        });
+
+        if (!zipBlob) {
+          var zipEntries = [];
+          for (var k = 0; k < manifest.length; k++) {
+            var m = manifest[k];
+            var zPct = Math.round(((k + 1) / manifest.length) * 45);
+            $("uploadProgressFill").style.width = zPct + "%";
+            $("uploadStatusMeta").textContent = "Packing large folder (" + (k + 1) + "/" + manifest.length + "): " + m.relPath;
+            var arrBuf = await m.file.arrayBuffer();
+            zipEntries.push({ path: m.relPath, bytes: new Uint8Array(arrBuf) });
+          }
+          zipBlob = buildZipBlob(zipEntries);
         }
 
-        var zipBlob = buildZipBlob(zipEntries);
         var zipFileName = detectedName.replace(/[^a-zA-Z0-9._-]/g, "_") + ".zip";
-
         $("uploadProgressFill").style.width = "55%";
         $("uploadStatusMeta").textContent = "Uploading packed folder (" + formatBytes(zipBlob.size) + ") to GitHub Releases...";
 
@@ -626,19 +914,29 @@
           fileSize: zipBlob.size
         });
 
-        await fetch(relInit.uploadUrl, {
-          method: "POST",
-          mode: "no-cors",
-          headers: {
-            Authorization: "Bearer " + relInit.token,
-            "Content-Type": "application/zip"
-          },
-          body: zipBlob
-        });
+        try {
+          var relUploadResp = await fetch(relInit.uploadUrl, {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + relInit.token,
+              "Content-Type": "application/zip"
+            },
+            body: zipBlob
+          });
+          if (!relUploadResp.ok) {
+            var relErr = await readGitHubError(relUploadResp);
+            throw new Error("GitHub Releases upload failed (HTTP " + relUploadResp.status + "): " + relErr);
+          }
+        } catch (uploadErr) {
+          if (uploadErr && uploadErr.name === "TypeError") {
+            throw new Error("GitHub Releases blocked direct browser CORS upload for >95 MB single archive. Upload files <=70 MB each (or split into <=95 MB batches) to store via Git Tree.");
+          }
+          throw uploadErr;
+        }
 
         $("uploadProgressFill").style.width = "88%";
         $("uploadStatusMeta").textContent = "Verifying large folder archive on GitHub...";
-        await new Promise(function (r) { setTimeout(r, 2500); });
+        await new Promise(function (r) { setTimeout(r, 1500); });
 
         var lookupRes = await apiCall({
           action: "media_release_lookup",
@@ -658,8 +956,12 @@
         renderList();
         toast("Large folder '" + detectedName + "' saved!");
       } catch (err) {
-        showError(err.message);
+        var msg = (err && err.message) ? err.message : String(err || "Folder upload failed.");
+        showError(msg);
+        toast("Folder upload failed");
       } finally {
+        $("vaultFolderBtn").disabled = false;
+        $("vaultMultiFolderBtn").disabled = false;
         $("uploadStatusCard").classList.add("hidden");
         $("uploadProgressFill").style.width = "0%";
       }
@@ -972,18 +1274,21 @@
               Accept: "application/vnd.github.raw+json"
             }
           });
-          if (resp.ok) {
-            var buf = await resp.arrayBuffer();
-            zipEntries.push({ path: f.relPath, bytes: new Uint8Array(buf) });
+          if (!resp.ok) {
+            throw new Error("Failed downloading " + f.relPath + " (HTTP " + resp.status + ")");
           }
+          var buf = await resp.arrayBuffer();
+          zipEntries.push({ path: f.relPath, bytes: new Uint8Array(buf) });
         }
         var zipBlob = buildZipBlob(zipEntries);
+        var zipUrl = URL.createObjectURL(zipBlob);
         var a = document.createElement("a");
-        a.href = URL.createObjectURL(zipBlob);
+        a.href = zipUrl;
         a.download = (folderItem.title || "folder").replace(/[^a-zA-Z0-9._-]/g, "_") + ".zip";
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(zipUrl); }, 2500);
         toast("Folder ZIP downloaded!");
       } catch (e) {
         showError(e.message);
@@ -993,6 +1298,7 @@
     async function openItemInQuickView(item) {
       activeDoc = item;
       $("qvTitle").textContent = item.title || "Untitled";
+      $("qvRenameBtn").classList.toggle("hidden", !item.id);
       switchPage("Quick");
 
       if (item.isFolder) {
@@ -1039,17 +1345,24 @@
             var f = fileList[Number(btn.dataset.fview)];
             var fileNameOnly = f.relPath.split("/").pop();
             if (isTextCodeFile({ name: fileNameOnly, type: f.mimeType })) {
-              toast("Loading " + fileNameOnly + "...");
-              var info = await apiCall({ action: "media_get_url", storageMode: "contents", mediaPath: f.repoPath });
-              var resp = await fetch(info.apiUrl, {
-                headers: { Authorization: "Bearer " + info.token, Accept: "application/vnd.github.raw+json" }
-              });
-              var txt = await resp.text();
-              openItemInQuickView({
-                title: fileNameOnly,
-                lang: detectLangFromFilename(fileNameOnly),
-                code: txt
-              });
+              try {
+                toast("Loading " + fileNameOnly + "...");
+                var info = await apiCall({ action: "media_get_url", storageMode: "contents", mediaPath: f.repoPath });
+                var resp = await fetch(info.apiUrl, {
+                  headers: { Authorization: "Bearer " + info.token, Accept: "application/vnd.github.raw+json" }
+                });
+                if (!resp.ok) {
+                  throw new Error("Failed loading " + fileNameOnly + " (HTTP " + resp.status + ")");
+                }
+                var txt = await resp.text();
+                openItemInQuickView({
+                  title: fileNameOnly,
+                  lang: detectLangFromFilename(fileNameOnly),
+                  code: txt
+                });
+              } catch (err) {
+                showError(err.message);
+              }
             } else {
               openItemInQuickView({
                 title: fileNameOnly,
