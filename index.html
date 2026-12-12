@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CodeVault — Cloud Compiler, Media Vault &amp; Flasher</title>
+  <title>CodeVault — Cloud Compiler, Folder &amp; Media Vault, Flasher</title>
   <style>
     :root {
       --bg: #f8fafc; --surface: #ffffff; --border: #e2e8f0;
@@ -52,6 +52,8 @@
     .media-preview { width: 100%; max-height: 440px; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); background: #0f172a; display: block; margin-top: 8px; }
     .progress-bar-wrap { background: #e2e8f0; border-radius: 999px; height: 10px; overflow: hidden; margin: 10px 0; }
     .progress-bar-fill { background: var(--primary); height: 100%; width: 0%; transition: width 0.2s; }
+    .folder-item-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; background: #f8fafc; flex-wrap: wrap; }
+    .folder-item-path { font-family: ui-monospace, monospace; font-size: 0.82rem; font-weight: 600; word-break: break-all; flex: 1; min-width: 180px; }
     #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 0.88rem; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; }
     #toast.show { opacity: 1; }
   </style>
@@ -61,7 +63,7 @@
   <section id="authView" class="auth-wrap">
     <div class="auth-card">
       <h1>CodeVault</h1>
-      <p>Enter your secret passcode to unlock your code, photos, videos, audio &amp; flasher.</p>
+      <p>Enter your secret passcode to unlock your code, folders, photos, videos &amp; flasher.</p>
       <input id="passInput" type="password" placeholder="Secret Passcode" />
       <button id="unlockBtn" type="button" class="btn btn-primary btn-full">Unlock Vault</button>
       <div id="authError" class="auth-alert hidden"></div>
@@ -90,20 +92,27 @@
       <!-- TAB 1: VAULT -->
       <div id="pageVault">
         <input id="anyFileImporter" type="file" class="hidden" />
+        <input id="folderImporter" type="file" webkitdirectory directory multiple class="hidden" />
+        <input id="multiFileFolderImporter" type="file" multiple class="hidden" />
 
+        <div class="row" style="margin-bottom:8px;">
+          <input id="searchInput" type="search" placeholder="Search saved code, folders, photos, videos..." style="flex:1; margin-bottom:0;" />
+        </div>
         <div class="row" style="margin-bottom:10px;">
-          <input id="searchInput" type="search" placeholder="Search saved code, photos, videos, audio..." style="flex:1; margin-bottom:0;" />
-          <button id="vaultImportBtn" type="button" class="btn btn-primary">+ Upload File / Media</button>
+          <button id="vaultImportBtn" type="button" class="btn btn-primary" style="flex:1;">+ Upload File / Media</button>
+          <button id="vaultFolderBtn" type="button" class="btn btn-dark" style="flex:1;">+ Upload Folder</button>
+          <button id="vaultMultiFolderBtn" type="button" class="btn btn-outline" title="Select multiple files to group as a folder">+ Batch Folder</button>
         </div>
 
         <div id="uploadStatusCard" class="card hidden" style="background:#eff6ff; border-color:#bfdbfe;">
-          <div class="doc-title" id="uploadStatusTitle" style="color:#1e40af;">Uploading file...</div>
+          <div class="doc-title" id="uploadStatusTitle" style="color:#1e40af;">Uploading...</div>
           <div class="progress-bar-wrap"><div id="uploadProgressFill" class="progress-bar-fill"></div></div>
           <div class="doc-meta" id="uploadStatusMeta" style="margin-bottom:0;">Preparing direct upload...</div>
         </div>
 
         <div class="filter-bar">
           <button type="button" class="filter-pill active" data-filter="all">All</button>
+          <button type="button" class="filter-pill" data-filter="folder">Folders</button>
           <button type="button" class="filter-pill" data-filter="code">Code &amp; Notes</button>
           <button type="button" class="filter-pill" data-filter="image">Images</button>
           <button type="button" class="filter-pill" data-filter="video">Videos</button>
@@ -195,11 +204,11 @@
         </div>
       </div>
 
-      <!-- TAB 4: QUICK VIEW -->
+      <!-- TAB 4: QUICK VIEW (CODE + MEDIA + FOLDER EXPLORER) -->
       <div id="pageQuick" class="hidden">
         <div class="card">
           <div class="doc-title" id="qvTitle">No item selected</div>
-          <div class="doc-meta" id="qvMeta">Open any code note, photo, video, or audio file from the Vault.</div>
+          <div class="doc-meta" id="qvMeta">Open any code note, folder, photo, video, or audio file from the Vault.</div>
           <div class="row" style="margin-bottom:12px;">
             <button id="qvCopyBtn" type="button" class="btn btn-primary">Copy Code</button>
             <button id="qvDownloadBtn" type="button" class="btn btn-success">Download to Phone</button>
@@ -282,6 +291,7 @@
     }
 
     function classifyMediaKind(doc) {
+      if (doc.isFolder) return "folder";
       if (!doc.isMedia) return "code";
       var mime = String(doc.mimeType || "").toLowerCase();
       var name = String(doc.title || "").toLowerCase();
@@ -347,6 +357,85 @@
       });
     }
 
+    // ZERO-DEPENDENCY STORE-MODE ZIP BUILDER (FOR >95MB FOLDERS OR FOLDER ZIP DOWNLOAD)
+    var crcTable = (function () {
+      var table = new Uint32Array(256);
+      for (var i = 0; i < 256; i++) {
+        var c = i;
+        for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        table[i] = c;
+      }
+      return table;
+    })();
+
+    function crc32Bytes(u8) {
+      var crc = 0xFFFFFFFF;
+      for (var i = 0; i < u8.length; i++) crc = crcTable[(crc ^ u8[i]) & 0xFF] ^ (crc >>> 8);
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    function buildZipBlob(entries) {
+      var encoder = new TextEncoder();
+      var parts = [];
+      var centralDir = [];
+      var offset = 0;
+
+      for (var i = 0; i < entries.length; i++) {
+        var nameBytes = encoder.encode(entries[i].path);
+        var data = entries[i].bytes;
+        var crc = crc32Bytes(data);
+
+        var localHeader = new Uint8Array(30 + nameBytes.length);
+        var lv = new DataView(localHeader.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0x0800, true);
+        lv.setUint16(8, 0, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, data.length, true);
+        lv.setUint32(22, data.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+        localHeader.set(nameBytes, 30);
+
+        parts.push(localHeader, data);
+
+        var cdHeader = new Uint8Array(46 + nameBytes.length);
+        var cv = new DataView(cdHeader.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0x0800, true);
+        cv.setUint16(10, 0, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, data.length, true);
+        cv.setUint32(24, data.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+        cdHeader.set(nameBytes, 46);
+        centralDir.push(cdHeader);
+
+        offset += localHeader.length + data.length;
+      }
+
+      var cdStart = offset;
+      var cdSize = 0;
+      for (var j = 0; j < centralDir.length; j++) {
+        parts.push(centralDir[j]);
+        cdSize += centralDir[j].length;
+      }
+
+      var eocd = new Uint8Array(22);
+      var ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, cdStart, true);
+      parts.push(eocd);
+
+      return new Blob(parts, { type: "application/zip" });
+    }
+
     async function apiCall(payload) {
       showError("");
       var bodyObj = Object.assign({ passcode: passcode }, payload);
@@ -377,7 +466,6 @@
       });
     }
     $("tabVault").onclick = function () { switchPage("Vault"); };
-    $("tabEditor").onclick = function () { switchPage("Vault"); };
     $("tabEditor").onclick = function () { switchPage("Editor"); };
     $("tabSerial").onclick = function () { switchPage("Serial"); };
     $("tabQuick").onclick = function () { switchPage("Quick"); };
@@ -400,7 +488,187 @@
       $("anyFileImporter").value = "";
       $("anyFileImporter").click();
     };
+    $("vaultFolderBtn").onclick = function () {
+      $("folderImporter").value = "";
+      $("folderImporter").click();
+    };
+    $("vaultMultiFolderBtn").onclick = function () {
+      $("multiFileFolderImporter").value = "";
+      $("multiFileFolderImporter").click();
+    };
 
+    // LARGE FOLDER UPLOAD HANDLER (SUPPORTS NATIVE FOLDER PICKER & BATCH MULTI-SELECT)
+    async function handleFolderFilesUpload(fileList, isBatchMultiSelect) {
+      var files = Array.prototype.slice.call(fileList || []);
+      if (!files.length) return;
+
+      var totalSize = files.reduce(function (acc, f) { return acc + (f.size || 0); }, 0);
+      if (totalSize > 2 * 1024 * 1024 * 1024) {
+        showError("Total folder size exceeds GitHub's 2 GB maximum limit.");
+        return;
+      }
+
+      var detectedName = "Folder_" + new Date().toISOString().slice(0, 10);
+      if (!isBatchMultiSelect && files[0].webkitRelativePath) {
+        var firstSeg = files[0].webkitRelativePath.split("/")[0];
+        if (firstSeg) detectedName = firstSeg;
+      } else {
+        var asked = prompt("Enter a name for this folder (" + files.length + " files, " + formatBytes(totalSize) + "):", detectedName);
+        if (!asked) return;
+        detectedName = asked.trim();
+      }
+
+      switchPage("Vault");
+      $("uploadStatusCard").classList.remove("hidden");
+      $("uploadStatusTitle").textContent = "Uploading Folder: " + detectedName + " (" + files.length + " files • " + formatBytes(totalSize) + ")";
+      $("uploadProgressFill").style.width = "4%";
+      $("uploadStatusMeta").textContent = "Initializing folder upload...";
+
+      try {
+        var manifest = files.map(function (f) {
+          var rel = (f.webkitRelativePath && f.webkitRelativePath.indexOf("/") !== -1)
+            ? f.webkitRelativePath.split("/").slice(1).join("/")
+            : f.name;
+          rel = rel.replace(/^\/+/, "") || f.name;
+          return {
+            file: f,
+            relPath: rel,
+            mimeType: f.type || "application/octet-stream",
+            size: f.size || 0
+          };
+        });
+
+        // ROUTE A: Total folder <= 95 MB -> Atomic Git Tree commit (browseable individual files!)
+        if (totalSize <= 95 * 1024 * 1024) {
+          var initRes = await apiCall({ action: "folder_upload_init" });
+          var treeEntries = [];
+          var savedFilesMeta = [];
+
+          for (var i = 0; i < manifest.length; i++) {
+            var item = manifest[i];
+            if (item.size > 95 * 1024 * 1024) {
+              throw new Error("Single file " + item.relPath + " exceeds 95 MB.");
+            }
+            var pct = Math.round(((i + 0.2) / manifest.length) * 88);
+            $("uploadProgressFill").style.width = pct + "%";
+            $("uploadStatusMeta").textContent = "Uploading (" + (i + 1) + "/" + manifest.length + "): " + item.relPath;
+
+            var b64 = await fileToBase64(item.file);
+            var blobResp = await fetch(initRes.blobsApiUrl, {
+              method: "POST",
+              headers: {
+                Authorization: "Bearer " + initRes.token,
+                "Content-Type": "application/json",
+                Accept: "application/vnd.github+json"
+              },
+              body: JSON.stringify({ content: b64, encoding: "base64" })
+            });
+            if (!blobResp.ok) {
+              throw new Error("Failed uploading " + item.relPath + " (HTTP " + blobResp.status + ")");
+            }
+            var blobData = await blobResp.json();
+            var repoPath = initRes.baseDir + "/" + item.relPath;
+
+            treeEntries.push({ path: repoPath, sha: blobData.sha });
+            savedFilesMeta.push({
+              relPath: item.relPath,
+              repoPath: repoPath,
+              mimeType: item.mimeType,
+              size: item.size
+            });
+          }
+
+          $("uploadProgressFill").style.width = "94%";
+          $("uploadStatusMeta").textContent = "Committing entire folder to GitHub in 1 atomic commit...";
+
+          var commitRes = await apiCall({
+            action: "folder_commit_tree",
+            storageMode: "git_tree",
+            folderId: initRes.folderId,
+            folderName: detectedName,
+            fileSize: totalSize,
+            folderFiles: savedFilesMeta,
+            treeEntries: treeEntries
+          });
+
+          allDocs = [commitRes.doc].concat(allDocs);
+          renderList();
+          toast("Folder '" + detectedName + "' saved!");
+          return;
+        }
+
+        // ROUTE B: Total folder > 95 MB (up to 2 GB) -> Pack into single ZIP & upload to GitHub Releases
+        var zipEntries = [];
+        var folderFilesSummary = [];
+        for (var k = 0; k < manifest.length; k++) {
+          var m = manifest[k];
+          var zPct = Math.round(((k + 1) / manifest.length) * 45);
+          $("uploadProgressFill").style.width = zPct + "%";
+          $("uploadStatusMeta").textContent = "Packing large folder (" + (k + 1) + "/" + manifest.length + "): " + m.relPath;
+          var arrBuf = await m.file.arrayBuffer();
+          zipEntries.push({ path: m.relPath, bytes: new Uint8Array(arrBuf) });
+          folderFilesSummary.push({
+            relPath: m.relPath,
+            mimeType: m.mimeType,
+            size: m.size
+          });
+        }
+
+        var zipBlob = buildZipBlob(zipEntries);
+        var zipFileName = detectedName.replace(/[^a-zA-Z0-9._-]/g, "_") + ".zip";
+
+        $("uploadProgressFill").style.width = "55%";
+        $("uploadStatusMeta").textContent = "Uploading packed folder (" + formatBytes(zipBlob.size) + ") to GitHub Releases...";
+
+        var relInit = await apiCall({
+          action: "media_upload_init",
+          assetName: zipFileName,
+          fileSize: zipBlob.size
+        });
+
+        await fetch(relInit.uploadUrl, {
+          method: "POST",
+          mode: "no-cors",
+          headers: {
+            Authorization: "Bearer " + relInit.token,
+            "Content-Type": "application/zip"
+          },
+          body: zipBlob
+        });
+
+        $("uploadProgressFill").style.width = "88%";
+        $("uploadStatusMeta").textContent = "Verifying large folder archive on GitHub...";
+        await new Promise(function (r) { setTimeout(r, 2500); });
+
+        var lookupRes = await apiCall({
+          action: "media_release_lookup",
+          assetName: relInit.safeName
+        });
+
+        var releaseFolderRes = await apiCall({
+          action: "folder_commit_tree",
+          storageMode: "release",
+          folderName: detectedName,
+          assetId: lookupRes.assetId,
+          fileSize: zipBlob.size,
+          folderFiles: folderFilesSummary
+        });
+
+        allDocs = [releaseFolderRes.doc].concat(allDocs);
+        renderList();
+        toast("Large folder '" + detectedName + "' saved!");
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        $("uploadStatusCard").classList.add("hidden");
+        $("uploadProgressFill").style.width = "0%";
+      }
+    }
+
+    $("folderImporter").onchange = function (e) { handleFolderFilesUpload(e.target.files, false); };
+    $("multiFileFolderImporter").onchange = function (e) { handleFolderFilesUpload(e.target.files, true); };
+
+    // SINGLE FILE / MEDIA UPLOAD HANDLER
     $("anyFileImporter").onchange = async function (e) {
       var file = e.target.files && e.target.files[0];
       if (!file) return;
@@ -442,7 +710,6 @@
                    file.type.startsWith("video/") ? "video" :
                    file.type.startsWith("audio/") ? "audio" : "media";
 
-        // ROUTE A: <= 95 MB -> Direct CORS upload to api.github.com Contents API
         if (initRes.storageMode === "contents") {
           var base64Content = await fileToBase64(file, function (pct) {
             $("uploadProgressFill").style.width = pct + "%";
@@ -469,7 +736,7 @@
                 $("uploadStatusMeta").textContent = "Uploading to GitHub Vault (" + uploadPct + "%)...";
               }
             };
-
+            
             xhr.onload = function () {
               if (xhr.status >= 200 && xhr.status < 300) {
                 try { resolve(JSON.parse(xhr.responseText)); }
@@ -505,7 +772,6 @@
           return;
         }
 
-        // ROUTE B: > 95 MB (up to 2 GB) -> Direct stream to GitHub Releases
         $("uploadProgressFill").style.width = "20%";
         $("uploadStatusMeta").textContent = "Streaming large file (" + formatBytes(file.size) + ") to GitHub Releases...";
 
@@ -557,7 +823,7 @@
 
     async function renameItemPrompt(item) {
       var currentName = item.title || "Untitled";
-      var proposed = prompt("Enter new file name:", currentName);
+      var proposed = prompt("Enter new name:", currentName);
       if (!proposed || proposed.trim() === "" || proposed.trim() === currentName) return;
 
       toast("Renaming...");
@@ -678,10 +944,126 @@
       }
     }
 
+    async function downloadEntireFolder(folderItem) {
+      if (folderItem.storageMode === "release" && folderItem.assetId) {
+        return downloadMediaAsset({
+          title: (folderItem.title || "folder") + ".zip",
+          storageMode: "release",
+          assetId: folderItem.assetId
+        });
+      }
+
+      var files = folderItem.files || [];
+      if (!files.length) return toast("Folder is empty.");
+
+      toast("Packing " + files.length + " files into ZIP...");
+      try {
+        var zipEntries = [];
+        for (var i = 0; i < files.length; i++) {
+          var f = files[i];
+          var info = await apiCall({
+            action: "media_get_url",
+            storageMode: "contents",
+            mediaPath: f.repoPath
+          });
+          var resp = await fetch(info.apiUrl, {
+            headers: {
+              Authorization: "Bearer " + info.token,
+              Accept: "application/vnd.github.raw+json"
+            }
+          });
+          if (resp.ok) {
+            var buf = await resp.arrayBuffer();
+            zipEntries.push({ path: f.relPath, bytes: new Uint8Array(buf) });
+          }
+        }
+        var zipBlob = buildZipBlob(zipEntries);
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(zipBlob);
+        a.download = (folderItem.title || "folder").replace(/[^a-zA-Z0-9._-]/g, "_") + ".zip";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        toast("Folder ZIP downloaded!");
+      } catch (e) {
+        showError(e.message);
+      }
+    }
+
     async function openItemInQuickView(item) {
       activeDoc = item;
       $("qvTitle").textContent = item.title || "Untitled";
       switchPage("Quick");
+
+      if (item.isFolder) {
+        var fileList = item.files || [];
+        $("qvMeta").textContent = "FOLDER • " + (item.fileCount || fileList.length) + " files • " + formatBytes(item.fileSize);
+        $("qvCopyBtn").classList.add("hidden");
+        $("qvEditBtn").classList.add("hidden");
+        $("qvCode").classList.add("hidden");
+        $("qvMediaContainer").classList.remove("hidden");
+
+        var isReleaseZip = item.storageMode === "release";
+        var html = '<div style="margin-bottom:10px; font-size:0.84rem; color:var(--muted);">' +
+          (isReleaseZip ? "Stored as compressed >95 MB Release archive. Tap Download to Phone to save the full ZIP." : "Tap any file inside this folder to preview, edit, or download:") +
+          '</div>';
+
+        html += fileList.map(function (f, idx) {
+          var actionBtns = isReleaseZip
+            ? '<span style="font-size:0.78rem; color:var(--muted);">' + formatBytes(f.size) + '</span>'
+            : '<button type="button" class="btn btn-outline" style="padding:6px 10px; font-size:0.8rem;" data-fview="' + idx + '">Open</button>' +
+              '<button type="button" class="btn btn-primary" style="padding:6px 10px; font-size:0.8rem;" data-fdl="' + idx + '">Download</button>';
+
+          return '<div class="folder-item-row">' +
+            '<div class="folder-item-path">' + esc(f.relPath) + ' <span style="color:var(--muted); font-weight:400;">(' + formatBytes(f.size) + ')</span></div>' +
+            '<div class="row">' + actionBtns + '</div>' +
+          '</div>';
+        }).join("");
+
+        $("qvMediaContainer").innerHTML = html;
+
+        $("qvMediaContainer").querySelectorAll("[data-fdl]").forEach(function (btn) {
+          btn.onclick = function () {
+            var f = fileList[Number(btn.dataset.fdl)];
+            downloadMediaAsset({
+              title: f.relPath.split("/").pop(),
+              storageMode: "contents",
+              mediaPath: f.repoPath,
+              mimeType: f.mimeType
+            });
+          };
+        });
+
+        $("qvMediaContainer").querySelectorAll("[data-fview]").forEach(function (btn) {
+          btn.onclick = async function () {
+            var f = fileList[Number(btn.dataset.fview)];
+            var fileNameOnly = f.relPath.split("/").pop();
+            if (isTextCodeFile({ name: fileNameOnly, type: f.mimeType })) {
+              toast("Loading " + fileNameOnly + "...");
+              var info = await apiCall({ action: "media_get_url", storageMode: "contents", mediaPath: f.repoPath });
+              var resp = await fetch(info.apiUrl, {
+                headers: { Authorization: "Bearer " + info.token, Accept: "application/vnd.github.raw+json" }
+              });
+              var txt = await resp.text();
+              openItemInQuickView({
+                title: fileNameOnly,
+                lang: detectLangFromFilename(fileNameOnly),
+                code: txt
+              });
+            } else {
+              openItemInQuickView({
+                title: fileNameOnly,
+                isMedia: true,
+                storageMode: "contents",
+                mediaPath: f.repoPath,
+                mimeType: f.mimeType,
+                fileSize: f.size
+              });
+            }
+          };
+        });
+        return;
+      }
 
       if (!item.isMedia) {
         $("qvMeta").textContent = item.lang || "text";
@@ -730,27 +1112,34 @@
       });
 
       if (!filtered.length) {
-        $("docList").innerHTML = '<div class="card" style="color:var(--muted);">No matching items found. Tap "+ Upload File / Media" to add photos, videos, audio, or code.</div>';
+        $("docList").innerHTML = '<div class="card" style="color:var(--muted);">No matching items found. Tap "+ Upload File / Media" or "+ Upload Folder" to add items.</div>';
         return;
       }
 
       $("docList").innerHTML = filtered.map(function (d) {
         var kind = classifyMediaKind(d);
-        var metaText = d.isMedia
-          ? (kind.toUpperCase() + " • " + formatBytes(d.fileSize))
-          : esc(d.lang || "text");
+        var metaText = d.isFolder
+          ? ("FOLDER • " + (d.fileCount || (d.files || []).length) + " files • " + formatBytes(d.fileSize))
+          : d.isMedia
+            ? (kind.toUpperCase() + " • " + formatBytes(d.fileSize))
+            : esc(d.lang || "text");
 
-        var buttonsHtml = d.isMedia
-          ? '<button type="button" class="btn btn-primary" data-view="' + d.id + '">Preview / Play</button>' +
-            '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
+        var buttonsHtml = d.isFolder
+          ? '<button type="button" class="btn btn-primary" data-view="' + d.id + '">Open Folder</button>' +
+            '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download ZIP</button>' +
             '<button type="button" class="btn btn-outline" data-rename="' + d.id + '">Rename</button>' +
             '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>'
-          : '<button type="button" class="btn btn-primary" data-copy="' + d.id + '">Copy</button>' +
-            '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
-            '<button type="button" class="btn btn-outline" data-rename="' + d.id + '">Rename</button>' +
-            '<button type="button" class="btn btn-outline" data-view="' + d.id + '">Open</button>' +
-            '<button type="button" class="btn btn-outline" data-edit="' + d.id + '">Edit / Flash</button>' +
-            '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>';
+          : d.isMedia
+            ? '<button type="button" class="btn btn-primary" data-view="' + d.id + '">Preview / Play</button>' +
+              '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
+              '<button type="button" class="btn btn-outline" data-rename="' + d.id + '">Rename</button>' +
+              '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>'
+            : '<button type="button" class="btn btn-primary" data-copy="' + d.id + '">Copy</button>' +
+              '<button type="button" class="btn btn-outline" data-dl="' + d.id + '">Download</button>' +
+              '<button type="button" class="btn btn-outline" data-rename="' + d.id + '">Rename</button>' +
+              '<button type="button" class="btn btn-outline" data-view="' + d.id + '">Open</button>' +
+              '<button type="button" class="btn btn-outline" data-edit="' + d.id + '">Edit / Flash</button>' +
+              '<button type="button" class="btn btn-danger" data-del="' + d.id + '">Delete</button>';
 
         return '<div class="card">' +
           '<div class="doc-title">' + esc(d.title || "Untitled") + '</div>' +
@@ -769,7 +1158,8 @@
       $("docList").querySelectorAll("[data-dl]").forEach(function (b) {
         b.onclick = function () {
           var item = allDocs.find(function (x) { return x.id === b.dataset.dl; });
-          if (item.isMedia) downloadMediaAsset(item);
+          if (item.isFolder) downloadEntireFolder(item);
+          else if (item.isMedia) downloadMediaAsset(item);
           else downloadTextFile(item.title, item.lang, item.code);
         };
       });
@@ -841,13 +1231,14 @@
     };
 
     $("qvCopyBtn").onclick = function () {
-      if (!activeDoc || activeDoc.isMedia) return;
+      if (!activeDoc || activeDoc.isMedia || activeDoc.isFolder) return;
       navigator.clipboard.writeText(activeDoc.code || "");
       toast("Copied!");
     };
     $("qvDownloadBtn").onclick = function () {
       if (!activeDoc) return;
-      if (activeDoc.isMedia) downloadMediaAsset(activeDoc);
+      if (activeDoc.isFolder) downloadEntireFolder(activeDoc);
+      else if (activeDoc.isMedia) downloadMediaAsset(activeDoc);
       else downloadTextFile(activeDoc.title, activeDoc.lang, activeDoc.code);
     };
     $("qvRenameBtn").onclick = function () {
@@ -855,7 +1246,7 @@
       renameItemPrompt(activeDoc);
     };
     $("qvEditBtn").onclick = function () {
-      if (!activeDoc || activeDoc.isMedia) return;
+      if (!activeDoc || activeDoc.isMedia || activeDoc.isFolder) return;
       editingId = activeDoc.id;
       $("docTitle").value = activeDoc.title || "";
       $("docLang").value = activeDoc.lang || "cpp";
